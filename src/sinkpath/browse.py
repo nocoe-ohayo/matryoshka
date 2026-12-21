@@ -22,7 +22,8 @@ import unicodedata
 from collections import Counter, defaultdict
 
 from .analysis import Analyzer, load_target
-from .dex import INVOKE_OPS, DexError, invoke_regs, parse_proto
+from .dex import (INVOKE_OPS, DexError, const_string_refs, decode,
+                  invoke_regs, parse_proto)
 
 _DISPATCH_OPS = {0x6E, 0x72, 0x74, 0x78, 0xFE, 0xFF}
 _INVOKE_STATIC = {0x71, 0x77}
@@ -161,9 +162,29 @@ class Browser:
         self.exported_descriptors = set(exported)
         self.exported = sorted(pretty_class(c) for c in exported)
         self.dex_files = [d.name for d in dexes]
-        # edges + decoded insns come free with the constructor.
-        # no run_taint(), browsing shouldn't pay for dataflow.
-        self.an = Analyzer(dexes, exported)
+        self._exported = exported
+        # the Analyzer (call graph edges) is built lazily: listing
+        # classes/methods/strings doesn't need edges, and on a
+        # big apk building them was most of Browser() -- which
+        # every mcp list_* call paid. show/xrefs build it once.
+        self._an = None
+        # defined methods, first dex wins like ART shadowing,
+        # same rule Analyzer uses
+        self._defined = {}
+        self._dex_of = {}
+        for dex in dexes:
+            for m in dex.defined:
+                if m.ref.key() not in self._defined:
+                    self._defined[m.ref.key()] = m
+                    self._dex_of[m.ref.key()] = dex
+        self._by_owner = defaultdict(list)
+        for m in self._defined.values():
+            self._by_owner[m.ref.owner].append(m)
+        self._decoded_cache = {}
+        self._sorted_classes = None
+        self._sorted_methods = None
+        self._sorted_strings = None
+        self._by_pretty = None
 
         # class table, first dex wins like ART shadowing. a class
         # with no methods still shows up, it was in class_defs.
@@ -177,7 +198,7 @@ class Browser:
                     "dex": dex.name,
                 })
         self._method_count = Counter(
-            m.ref.owner for m in self.an.defined.values())
+            m.ref.owner for m in self._defined.values())
         self._fields = defaultdict(list)   # owner -> [DefinedField]
         seen_classes = set()
         for dex in dexes:
@@ -186,11 +207,29 @@ class Browser:
                 if f.owner in fresh:
                     self._fields[f.owner].append(f)
             seen_classes |= set(dex.classes)
-        self._callers = defaultdict(set)
-        for caller, targets in self.an.edges.items():
-            for target in targets:
-                self._callers[target].add(caller)
+        self._callers = None    # built with the Analyzer
         self._string_index = None   # value -> [count, dex_count]
+
+    @property
+    def an(self):
+        if self._an is None:
+            self._an = Analyzer(self.dexes, self._exported)
+            self._callers = defaultdict(set)
+            for caller, targets in self._an.edges.items():
+                for target in targets:
+                    self._callers[target].add(caller)
+        return self._an
+
+    @an.setter
+    def an(self, value):
+        self._an = value
+
+    def _decoded(self, m):
+        got = self._decoded_cache.get(m.ref.key())
+        if got is None:
+            got = list(decode(m.insns))
+            self._decoded_cache[m.ref.key()] = got
+        return got
 
     # -- small dict builders -------------------------------------------
     def _class_dict(self, desc):
@@ -224,7 +263,7 @@ class Browser:
             "access": " ".join(flags),
             "access_flags": flags,
             "insns": len(m.insns),
-            "instructions": len(self.an._decoded.get(m.ref.key(), ())),
+            "instructions": len(self._decoded(m)),
             "dex": m.dex_name,
         }
 
@@ -244,9 +283,16 @@ class Browser:
     def classes(self, pattern=None, limit=100, regex=False):
         match = _matcher(pattern, regex)
         limit = _clamp_limit(limit)
+        if self._sorted_classes is None:
+            # (descriptor, pretty) sorted once; re-sorting 47k
+            # classes and re-prettying each per call was silly
+            self._sorted_classes = sorted(
+                ((desc, pretty_class(desc))
+                 for desc in self._classes),
+                key=lambda t: t[1])
         out = []
-        for desc in sorted(self._classes, key=pretty_class):
-            if match(pretty_class(desc)) or match(desc):
+        for desc, pretty in self._sorted_classes:
+            if match(pretty) or match(desc):
                 out.append(self._class_dict(desc))
                 if len(out) >= limit:
                     break
@@ -255,10 +301,12 @@ class Browser:
     def methods(self, pattern=None, limit=100, regex=False):
         match = _matcher(pattern, regex)
         limit = _clamp_limit(limit)
+        if self._sorted_methods is None:
+            self._sorted_methods = sorted(
+                self._defined.values(),
+                key=lambda m: m.ref.pretty() + m.ref.proto)
         out = []
-        defined = sorted(self.an.defined.values(),
-                         key=lambda m: m.ref.pretty() + m.ref.proto)
-        for m in defined:
+        for m in self._sorted_methods:
             if match(m.ref.pretty()) \
                     or match(m.ref.pretty() + m.ref.proto) \
                     or match(f"{m.ref.owner}->{m.ref.name}"):
@@ -283,18 +331,28 @@ class Browser:
             self._string_index = index
         return self._string_index
 
+    def string_values(self):
+        """every distinct string value, unsorted. for callers
+        (mcp endpoints) that scan all of them themselves and
+        don't want the shortest-first listing order."""
+        return list(self._strings())
+
     def strings(self, pattern=None, limit=100, regex=False,
                 with_xrefs=False):
         match = _matcher(pattern, regex)
         limit = _clamp_limit(limit)
+        index = self._strings()
+        if self._sorted_strings is None:
+            # shortest first: searching "https://" should surface
+            # the url itself, not a 400-char banner mentioning one.
+            # sorted once, 140k strings re-sorted per call hurt.
+            self._sorted_strings = sorted(
+                index, key=lambda v: (len(v), v))
         out = []
-        # shortest first: searching "https://" should surface the
-        # url itself, not a 400-char banner that mentions one
-        for value in sorted(self._strings(),
-                            key=lambda v: (len(v), v)):
+        for value in self._sorted_strings:
             if not match(value):
                 continue
-            count, dex_count = self._strings()[value]
+            count, dex_count = index[value]
             entry = {"value": value, "count": count,
                      "dex_count": dex_count}
             out.append(entry)
@@ -326,15 +384,9 @@ class Browser:
         method for the wanted values. returns value -> (refs,
         total) with refs capped, total honest."""
         found = {v: [[], 0] for v in wanted}
-        for key, m in self.an.defined.items():
-            dex = self.an._dex_of[key]
-            for insn in self.an._decoded.get(key, ()):
-                if insn.op == 0x1A:
-                    idx = insn.units[1]
-                elif insn.op == 0x1B:
-                    idx = insn.units[1] | (insn.units[2] << 16)
-                else:
-                    continue
+        for key, m in self._defined.items():
+            dex = self._dex_of[key]
+            for pc, idx in const_string_refs(m.insns):
                 if idx >= len(dex.strings):
                     continue
                 value = dex.string_at(idx)
@@ -345,7 +397,7 @@ class Browser:
                 if len(slot[0]) < cap_each:
                     slot[0].append({
                         "method": m.ref.pretty() + m.ref.proto,
-                        "pc": insn.pc,
+                        "pc": pc,
                     })
         return {v: (refs, total) for v, (refs, total) in found.items()}
 
@@ -358,9 +410,11 @@ class Browser:
         # even if a substring search would find a crowd
         if query in self._classes:
             return query
-        by_pretty = {pretty_class(d): d for d in self._classes}
-        if query in by_pretty:
-            return by_pretty[query]
+        if self._by_pretty is None:
+            self._by_pretty = {pretty_class(d): d
+                               for d in self._classes}
+        if query in self._by_pretty:
+            return self._by_pretty[query]
         low = query.lower()
         hits = [d for d in self._classes
                 if low in pretty_class(d).lower()
@@ -395,7 +449,7 @@ class Browser:
             query = query[:query.index("(")]
             if proto is None:
                 proto = glued
-        defined = list(self.an.defined.values())
+        defined = list(self._defined.values())
         if "->" in query:
             owner, _, name = query.partition("->")
             hits = [m for m in defined
@@ -440,15 +494,14 @@ class Browser:
         fields = sorted(self._fields.get(desc, ()),
                         key=lambda f: (not f.access & 0x8, f.name))
         out["fields"] = [self._field_dict(f) for f in fields]
-        methods = [m for m in self.an.defined.values()
-                   if m.ref.owner == desc]
+        methods = list(self._by_owner.get(desc, ()))
         methods.sort(key=lambda m: (m.ref.name, m.ref.proto))
         out["methods"] = [self._method_dict(m) for m in methods]
         return out
 
     # -- call graph neighbours ------------------------------------------
     def _sig(self, key):
-        m = self.an.defined[key]
+        m = self._defined[key]
         return m.ref.pretty() + m.ref.proto
 
     def _callees(self, m):
@@ -457,29 +510,31 @@ class Browser:
         framework, library, or dispatch so wide resolve() gave up
         on it (see Analyzer.resolve, capped at 24 overrides)."""
         key = m.ref.key()
-        dex = self.an._dex_of[key]
+        dex = self._dex_of[key]
+        an = self.an
         inside = sorted(self._sig(k)
-                        for k in self.an.edges.get(key, ()))
+                        for k in an.edges.get(key, ()))
         outside = set()
-        for _pc, op, idx, _regs in self.an._invokes.get(key, ()):
+        for _pc, op, idx, _regs in an._invokes.get(key, ()):
             if idx >= len(dex.methods):
                 continue
             ref = dex.methods[idx]
-            if not self.an.resolve(ref, op in _DISPATCH_OPS):
+            if not an.resolve(ref, op in _DISPATCH_OPS):
                 outside.add(ref.pretty() + ref.proto)
         return inside, sorted(outside)
 
     def _callers_of(self, m):
+        self.an     # builds _callers along with the edges
         return sorted(self._sig(k)
                       for k in self._callers.get(m.ref.key(), ()))
 
     def show(self, query, proto=None):
         m = self._find_method(query, proto)
-        dex = self.an._dex_of[m.ref.key()]
+        dex = self._dex_of[m.ref.key()]
         callees, external = self._callees(m)
         strings_used, seen_strings = [], set()
         fields, seen_fields = [], set()
-        for insn in self.an._decoded.get(m.ref.key(), ()):
+        for insn in self._decoded(m):
             if insn.op in (0x1A, 0x1B):
                 idx = insn.units[1] if insn.op == 0x1A else \
                     insn.units[1] | (insn.units[2] << 16)
@@ -608,7 +663,7 @@ class Browser:
                 lines.append("// " + ", ".join(
                     f"v{r} = {labels[r]}" for r in sorted(labels)))
         lines.append(sig + " {")
-        decoded = self.an._decoded.get(m.ref.key(), [])
+        decoded = self._decoded(m)
         if not decoded:
             why = "abstract" if m.access & 0x400 else \
                 "native" if m.access & 0x100 else "empty"

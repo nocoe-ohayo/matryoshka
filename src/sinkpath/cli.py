@@ -125,24 +125,81 @@ def render_mermaid(report):
 
 
 def render_html(report):
+    # single file, no external anything: inline css/js only.
+    # everything from the dex goes through e() -- class names
+    # and strings in an apk are attacker-controlled, a report
+    # that xss-es the analyst would be a bit much.
     e = lambda t: _html.escape(_clean(t), quote=True)
-    sev_color = {"critical": "#c0392b", "high": "#e67e22",
-                 "medium": "#b7950b", "low": "#7f8c8d",
-                 "info": "#95a5a6"}
-    cards = []
-    for i, p in enumerate(report.paths):
-        steps = " &rarr; ".join(e(s.pretty()) for s in p.steps)
-        srcs = ", ".join(e(o) for o in sorted(p.hit.origins)) or "-"
-        cards.append(
-            f'<div class="card" data-sev="{p.hit.severity}" '
-            f'data-tainted="{1 if p.tainted else 0}">'
-            f'<b style="color:{sev_color.get(p.hit.severity, "#333")}">'
-            f'[{e(p.hit.severity)}]</b> '
-            f'{"TAINTED" if p.tainted else "reachable"} '
-            f'{e(p.hit.category)}: <code>{e(p.hit.sink.pretty())}</code>'
-            f'<div class="steps">{steps}</div>'
-            f'<div class="src">data from: {srcs} '
-            f'(pc {p.hit.pc})</div></div>')
+    sev_rank = {"critical": 4, "high": 3, "medium": 2,
+                "low": 1, "info": 0}
+    paths = list(report.paths)
+    tainted = sum(1 for p in paths if p.tainted)
+    sev_counts = {}
+    cat_counts = {}
+    for p in paths:
+        sev_counts[p.hit.severity] = \
+            sev_counts.get(p.hit.severity, 0) + 1
+        cat_counts[p.hit.category] = \
+            cat_counts.get(p.hit.category, 0) + 1
+
+    def origins_text(p):
+        srcs = sorted(str(o) for o in p.hit.origins
+                      if not isinstance(o, tuple))
+        params = sorted(o[1] for o in p.hit.origins
+                        if isinstance(o, tuple))
+        bits = list(srcs)
+        if params:
+            bits.append("caller argument(s) "
+                        + ", ".join(str(i) for i in params))
+        return ", ".join(bits) or "-"
+
+    # grouped by category, first-seen order (report.paths is
+    # already tainted/severity sorted, so groups surface in a
+    # sensible order). js can ungroup / re-sort in place.
+    groups = {}
+    for i, p in enumerate(paths):
+        groups.setdefault(p.hit.category, []).append((i, p))
+    group_html = []
+    for cat, items in groups.items():
+        cards = []
+        for i, p in items:
+            steps_html = "".join(
+                f'<li>{e(step.pretty())}</li>' for step in p.steps)
+            copy_text = " -> ".join(s.pretty() for s in p.steps) \
+                + f" => {p.hit.sink.pretty()}" \
+                + (" (TAINTED)" if p.tainted else "")
+            cards.append(
+                f'<details class="card" id="p{i}" '
+                f'data-sev="{e(p.hit.severity)}" '
+                f'data-rank="{sev_rank.get(p.hit.severity, 0)}" '
+                f'data-steps="{len(p.steps)}" data-idx="{i}" '
+                f'data-cat="{e(p.hit.category)}" '
+                f'data-tainted="{1 if p.tainted else 0}">'
+                f'<summary><span class="sev sev-{e(p.hit.severity)}">'
+                f'[{e(p.hit.severity)}]</span> '
+                f'{"<b>TAINTED</b>" if p.tainted else "reachable"} '
+                f'{e(p.hit.category)}: '
+                f'<code>{e(p.hit.sink.pretty())}</code> '
+                f'<span class="meta">{len(p.steps)} steps, '
+                f'entry {e(p.entry_kind)}</span> '
+                f'<a class="permalink" href="#p{i}" '
+                f'title="link to this path">#</a> '
+                f'<button type="button" class="copy" '
+                f'data-copy="{e(copy_text)}">copy path</button>'
+                f'</summary>'
+                f'<ol class="steps">{steps_html}</ol>'
+                f'<div class="src">data from: '
+                f'{e(origins_text(p))} (pc {p.hit.pc}, in '
+                f'{e(p.hit.method.pretty())})</div></details>')
+        group_html.append(
+            f'<section class="group" data-cat="{e(cat)}">'
+            f'<h2>{e(cat)} <span class="meta">'
+            f'({len(items)})</span></h2>'
+            + "".join(cards) + "</section>")
+    if not paths:
+        group_html = ["<p>no entry reaches a dangerous api. "
+                      "either clean or packed.</p>"]
+
     blind = []
     if report.reflection_calls:
         blind.append(f"{report.reflection_calls} reflection/"
@@ -155,37 +212,237 @@ def render_html(report):
         blind.append(f"{report.deep_hits} hits deeper than "
                      "--max-depth")
     warn = "".join(f"<li>{e(w)}</li>" for w in report.warnings)
-    return f"""<!doctype html><html><head><meta charset="utf-8">
+    sev_chips = "".join(
+        f'<button type="button" class="chip sev-{e(sev)}" '
+        f'data-sev-filter="{e(sev)}">{e(sev)} {n}</button>'
+        for sev, n in sorted(
+            sev_counts.items(),
+            key=lambda kv: -sev_rank.get(kv[0], 0)))
+    cat_options = "".join(
+        f'<option value="{e(c)}">{e(c)} ({n})</option>'
+        for c, n in cat_counts.items())
+    unreachable = list(report.unreachable_sinks)
+    unreach_html = "".join(
+        f'<li><span class="sev sev-{e(h.severity)}">'
+        f'[{e(h.severity)}]</span> <code>{e(h.sink.pretty())}'
+        f'</code> in {e(h.method.pretty())}</li>'
+        for h in unreachable[:50])
+    if len(unreachable) > 50:
+        unreach_html += (f"<li>... and {len(unreachable) - 50} "
+                         "more</li>")
+    return f"""<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sinkpath {e(report.target)}</title>
-<style>body{{font-family:system-ui,sans-serif;margin:2em auto;
-max-width:900px;padding:0 1em;background:#111;color:#eee}}
-.card{{border:1px solid #333;border-radius:8px;padding:12px;
-margin:10px 0;background:#1a1a1a}}.steps{{color:#9cf;
-margin:6px 0;word-break:break-all}}.src{{color:#aaa}}
-code{{color:#fc9}}input,select{{padding:6px;margin:4px}}</style>
-</head><body><h1>sinkpath</h1>
+<style>
+:root{{--bg:#111;--fg:#eee;--card:#1a1a1a;--border:#333;
+--muted:#aaa;--steps:#9cf;--code:#fc9;--hl:#3a3410}}
+html[data-theme="light"]{{--bg:#fff;--fg:#111;--card:#f6f6f6;
+--border:#ccc;--muted:#555;--steps:#1455a5;--code:#8a4b00;
+--hl:#fff3b0}}
+body{{font-family:system-ui,sans-serif;margin:2em auto;
+max-width:900px;padding:0 1em;background:var(--bg);color:var(--fg)}}
+.card{{border:1px solid var(--border);border-radius:8px;
+padding:10px 12px;margin:10px 0;background:var(--card)}}
+.card.hl{{outline:2px solid #d4a017;background:var(--hl)}}
+summary{{cursor:pointer;word-break:break-word}}
+.steps{{color:var(--steps);margin:6px 0;word-break:break-all}}
+.src,.meta{{color:var(--muted)}} code{{color:var(--code);
+word-break:break-all}}
+input,select,button{{padding:6px;margin:4px;font:inherit}}
+.chip{{border:1px solid var(--border);border-radius:999px;
+background:var(--card);color:var(--fg);cursor:pointer}}
+.sev-critical{{color:#e74c3c}}.sev-high{{color:#e67e22}}
+.sev-medium{{color:#c9a227}}.sev-low{{color:#7f8c8d}}
+.sev-info{{color:#95a5a6}}
+.stats{{display:flex;flex-wrap:wrap;gap:6px;align-items:center}}
+.permalink{{color:var(--muted);text-decoration:none}}
+.controls{{position:sticky;top:0;background:var(--bg);
+padding:6px 0;z-index:1}}
+@media print{{
+  :root{{--bg:#fff;--fg:#000;--card:#fff;--border:#999;
+  --muted:#333;--steps:#000;--code:#000;--hl:#fff}}
+  .controls,.copy,.permalink,#theme{{display:none!important}}
+  body{{max-width:none;margin:0}}
+  .card{{break-inside:avoid}}
+  a{{color:#000;text-decoration:none}}
+}}
+</style></head><body>
+<h1>sinkpath</h1>
 <p>{e(report.target)}<br>{len(report.dex_files)} dex,
 {report.classes} classes, {report.methods} methods,
 {len(report.entries)} entries</p>
 <p>exported: {e(", ".join(report.exported)) or "-"}</p>
-<input id="q" placeholder="filter...">
-<select id="sev"><option value="">all severity</option>
-<option>critical</option><option>high</option>
-<option>medium</option><option>low</option></select>
+<div class="stats">
+<span class="chip"><b>{len(paths)}</b> paths</span>
+<span class="chip"><b>{tainted}</b> tainted</span>
+<span class="chip"><b>{len(paths) - tainted}</b> reachable</span>
+<span class="chip"><b>{len(unreachable)}</b> unreachable sinks</span>
+{sev_chips}
+</div>
+<div class="controls">
+<input id="q" type="search" placeholder="filter...  ( / )"
+ aria-label="filter paths">
+<select id="sev" aria-label="severity">
+<option value="">all severity</option><option>critical</option>
+<option>high</option><option>medium</option><option>low</option>
+<option>info</option></select>
+<select id="cat" aria-label="category">
+<option value="">all categories</option>{cat_options}</select>
+<select id="sort" aria-label="sort">
+<option value="default">sort: tainted/severity</option>
+<option value="severity">sort: severity</option>
+<option value="steps-asc">sort: fewest steps</option>
+<option value="steps-desc">sort: most steps</option>
+<option value="category">sort: category</option></select>
 <label><input type="checkbox" id="t"> tainted only</label>
-<div id="cards">{''.join(cards) or '<p>no entry reaches a dangerous api. either clean or packed.</p>'}</div>
-<h2>blind spots</h2><ul>{''.join(f'<li>{e(b)}</li>' for b in blind) or '<li>none counted</li>'}</ul>
+<label><input type="checkbox" id="group" checked> group by
+category</label>
+<button type="button" id="expand">expand all</button>
+<button type="button" id="collapse">collapse all</button>
+<button type="button" id="theme">light/dark</button>
+<span id="shown" class="meta"></span>
+</div>
+<div id="cards">{''.join(group_html)}</div>
+<h2>blind spots</h2>
+<ul>{''.join(f'<li>{e(b)}</li>' for b in blind) or '<li>none counted</li>'}</ul>
 <h2>warnings</h2><ul>{warn or '<li>none</li>'}</ul>
-<p>{len(report.unreachable_sinks)} dangerous calls no entry reaches</p>
+<details><summary>{len(unreachable)} dangerous calls no entry
+reaches</summary><ul>{unreach_html or '<li>none</li>'}</ul></details>
 <script>
-const q=document.getElementById('q'),sev=document.getElementById('sev'),
-t=document.getElementById('t');
-function f(){{document.querySelectorAll('.card').forEach(c=>{{
-c.style.display=(!q.value||c.textContent.toLowerCase()
-.includes(q.value.toLowerCase()))&&(!sev.value||
-c.dataset.sev===sev.value)&&(!t.checked||c.dataset.tainted==='1')
-?'':'none'}})}}
-[q,sev,t].forEach(x=>x.addEventListener('input',f));
+const $=id=>document.getElementById(id);
+const q=$('q'),sev=$('sev'),cat=$('cat'),t=$('t'),
+groupBox=$('group'),sortBox=$('sort'),cards=$('cards');
+const allCards=[...document.querySelectorAll('.card')];
+function applyFilter(){{
+  const needle=q.value.toLowerCase();let shown=0;
+  allCards.forEach(c=>{{
+    const ok=(!needle||c.textContent.toLowerCase().includes(needle))
+      &&(!sev.value||c.dataset.sev===sev.value)
+      &&(!cat.value||c.dataset.cat===cat.value)
+      &&(!t.checked||c.dataset.tainted==='1');
+    c.style.display=ok?'':'none';if(ok)shown++;
+  }});
+  document.querySelectorAll('.group').forEach(g=>{{
+    g.style.display=[...g.querySelectorAll('.card')]
+      .some(c=>c.style.display!=='none')?'':'none';
+  }});
+  $('shown').textContent=shown+' / '+allCards.length+' shown';
+}}
+function sorted(list){{
+  const mode=sortBox.value;const by={{
+    'default':(a,b)=>a.dataset.idx-b.dataset.idx,
+    'severity':(a,b)=>(b.dataset.tainted-a.dataset.tainted)
+      ||(b.dataset.rank-a.dataset.rank)
+      ||(a.dataset.steps-b.dataset.steps),
+    'steps-asc':(a,b)=>(a.dataset.steps-b.dataset.steps)
+      ||(b.dataset.rank-a.dataset.rank),
+    'steps-desc':(a,b)=>(b.dataset.steps-a.dataset.steps)
+      ||(b.dataset.rank-a.dataset.rank),
+    'category':(a,b)=>a.dataset.cat.localeCompare(b.dataset.cat)
+      ||(b.dataset.rank-a.dataset.rank),
+  }}[mode];
+  return list.sort(by);
+}}
+function regroup(){{
+  if(groupBox.checked){{
+    const groups={{}};
+    sorted([...allCards]).forEach(c=>{{
+      let g=groups[c.dataset.cat];
+      if(!g){{g=document.createElement('section');
+        g.className='group';g.dataset.cat=c.dataset.cat;
+        const h=document.createElement('h2');
+        h.textContent=c.dataset.cat;g.appendChild(h);
+        groups[c.dataset.cat]=g;cards.appendChild(g);}}
+      g.appendChild(c);
+    }});
+    // counts in group headers, recomputed (server ones went
+    // stale the moment cards moved around)
+    Object.values(groups).forEach(g=>{{
+      const n=g.querySelectorAll('.card').length;
+      g.querySelector('h2').textContent=
+        g.dataset.cat+' ('+n+')';
+    }});
+  }}else{{
+    document.querySelectorAll('.group').forEach(g=>g.remove());
+    sorted([...allCards]).forEach(c=>cards.appendChild(c));
+  }}
+  applyFilter();
+}}
+[q,sev,cat,t].forEach(x=>x.addEventListener('input',applyFilter));
+[sortBox,groupBox].forEach(x=>x.addEventListener('change',regroup));
+document.querySelectorAll('[data-sev-filter]').forEach(chip=>{{
+  chip.addEventListener('click',()=>{{
+    sev.value=sev.value===chip.dataset.sevFilter
+      ?'':chip.dataset.sevFilter;applyFilter();
+  }});
+}});
+$('expand').addEventListener('click',()=>
+  allCards.forEach(c=>c.open=true));
+$('collapse').addEventListener('click',()=>
+  allCards.forEach(c=>c.open=false));
+document.querySelectorAll('.copy').forEach(btn=>{{
+  btn.addEventListener('click',ev=>{{
+    ev.preventDefault();ev.stopPropagation();
+    const text=btn.dataset.copy;
+    const done=()=>{{btn.textContent='copied';
+      setTimeout(()=>btn.textContent='copy path',1200);}};
+    if(navigator.clipboard&&navigator.clipboard.writeText){{
+      navigator.clipboard.writeText(text).then(done,()=>fallback());
+    }}else fallback();
+    function fallback(){{
+      const ta=document.createElement('textarea');
+      ta.value=text;document.body.appendChild(ta);
+      ta.select();try{{document.execCommand('copy');done();}}
+      catch(e){{btn.textContent='copy failed';}}
+      ta.remove();
+    }}
+  }});
+}});
+function fromHash(){{
+  const id=decodeURIComponent(location.hash.slice(1));
+  if(!id)return;
+  const el=document.getElementById(id);
+  if(!el||!el.classList.contains('card'))return;
+  // a filtered-out card can't be scrolled to, clear filters
+  q.value='';sev.value='';cat.value='';t.checked=false;
+  applyFilter();
+  el.open=true;el.classList.add('hl');
+  el.scrollIntoView({{block:'start'}});
+}}
+window.addEventListener('hashchange',fromHash);
+document.addEventListener('keydown',ev=>{{
+  const tag=(ev.target.tagName||'').toLowerCase();
+  const typing=tag==='input'||tag==='select'||tag==='textarea';
+  if(ev.key==='/'&&!typing){{ev.preventDefault();q.focus();q.select();}}
+  else if(ev.key==='Escape'&&ev.target===q){{
+    q.value='';applyFilter();q.blur();
+  }}
+}});
+function setTheme(name){{
+  document.documentElement.dataset.theme=name;
+  try{{localStorage.setItem('sinkpath-theme',name);}}catch(e){{}}
+}}
+$('theme').addEventListener('click',()=>setTheme(
+  document.documentElement.dataset.theme==='light'
+    ?'dark':'light'));
+try{{
+  const saved=localStorage.getItem('sinkpath-theme');
+  if(saved)setTheme(saved);
+  else if(window.matchMedia
+      &&matchMedia('(prefers-color-scheme: light)').matches)
+    setTheme('light');
+}}catch(e){{}}
+let printState=null;
+window.addEventListener('beforeprint',()=>{{
+  printState=allCards.map(c=>c.open);
+  allCards.forEach(c=>c.open=true);
+}});
+window.addEventListener('afterprint',()=>{{
+  if(printState)allCards.forEach((c,i)=>c.open=printState[i]);
+  printState=null;
+}});
+applyFilter();fromHash();
 </script></body></html>"""
 
 
@@ -589,6 +846,92 @@ def _browse_main(cmd, argv):
     return 0
 
 
+_FORMAT_COMMANDS = ("info", "native", "resources", "binary",
+                    "ipa", "pcap", "js")
+
+def _format_main(cmd, argv):
+    ap = argparse.ArgumentParser(prog=f"sinkpath {cmd}")
+    ap.add_argument("target")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--pattern", default=None,
+                    help="native: only strings matching this")
+    ap.add_argument("--limit", type=int, default=100)
+    args = ap.parse_args(argv)
+    try:
+        from . import formats as F
+        if cmd == "info":
+            data = F.inspect_target(args.target)
+        elif cmd == "native":
+            data = F.list_native(args.target)
+            if args.pattern:
+                # strings across every .so, pattern-filtered
+                import zipfile as _zf
+                out = []
+                try:
+                    with _zf.ZipFile(args.target) as z:
+                        for n in z.namelist():
+                            if n.endswith(".so"):
+                                out += [{"lib": n, "string": t}
+                                        for t in F.elf_strings(
+                                            z.read(n),
+                                            pattern=args.pattern,
+                                            limit=args.limit)]
+                except Exception:
+                    from pathlib import Path as _P
+                    out = [{"lib": args.target, "string": t}
+                           for t in F.elf_strings(
+                               _P(args.target).read_bytes(),
+                               pattern=args.pattern,
+                               limit=args.limit)]
+                data = out[:args.limit]
+        elif cmd == "resources":
+            data = F.read_resources(args.target)
+            if isinstance(data, dict) and "entries" in data:
+                data = dict(data, entries=data["entries"][:args.limit])
+        elif cmd == "ipa":
+            data = F.inspect_ipa(args.target)
+        elif cmd == "pcap":
+            data = F.parse_pcap(args.target)
+        elif cmd == "js":
+            data = F.analyze_js(args.target)
+        else:  # binary: elf / mach-o / pe by magic
+            from pathlib import Path as _P
+            blob = _P(args.target).read_bytes()
+            if blob[:4] == b"\x7fELF":
+                data = F.parse_elf(blob, _P(args.target).name)
+            elif blob[:2] == b"MZ":
+                data = F.parse_pe(blob, _P(args.target).name)
+            else:
+                data = F.parse_macho(blob, _P(args.target).name)
+    except Exception as e:
+        print(f"sinkpath: {_clean(e)}", file=sys.stderr)
+        return 1
+    try:
+        if args.json:
+            print(json.dumps(data, indent=2, ensure_ascii=False,
+                             default=str))
+        elif isinstance(data, list):
+            for row in data[:args.limit]:
+                if isinstance(row, dict) and "string" in row:
+                    print(_clean(row["lib"]), _clean(row["string"]))
+                elif isinstance(row, dict):
+                    print(_clean(row.get("path") or row.get("name")),
+                          _clean(row.get("arch") or row.get("error") or ""),
+                          f"exports={len(row.get('exports') or [])}",
+                          f"jni={len(row.get('jni') or [])}",
+                          _clean(row.get("soname") or ""))
+                else:
+                    print(_clean(row))
+        else:
+            for k, v in data.items():
+                if k in ("symbols", "entries", "strings", "plist"):
+                    v = f"<{len(v)} items, --json for all>"
+                print(f"{k}: {_clean(v)[:500]}")
+    except BrokenPipeError:
+        return 0
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "mcp":
@@ -596,6 +939,18 @@ def main(argv=None):
         return serve()
     if argv and argv[0] in _BROWSE_COMMANDS:
         return _browse_main(argv[0], argv[1:])
+    if argv and argv[0] in _FORMAT_COMMANDS:
+        return _format_main(argv[0], argv[1:])
+    # bare non-android target: sniff extension, route to formats
+    if argv and not argv[0].startswith("-"):
+        low = argv[0].lower()
+        for ext, cmd in ((".ipa", "ipa"), (".pcap", "pcap"),
+                         (".pcapng", "pcap"), (".js", "js"),
+                         (".mjs", "js"), (".so", "binary"),
+                         (".dylib", "binary"), (".exe", "binary"),
+                         (".dll", "binary"), (".arsc", "resources")):
+            if low.endswith(ext):
+                return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
         prog="sinkpath",
         description="apk entry -> dangerous api paths, with dataflow",

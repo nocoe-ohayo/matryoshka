@@ -10,9 +10,12 @@ evidence the cli prints, blind spots included.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import re
 import sys
+import zipfile
 
 from . import __version__
 from .analysis import analyze
@@ -155,10 +158,94 @@ TOOLS = [
                    "description": "method, e.g. com.x.Helper.run, "
                                   "or string:the text for a string"}},
         required=("path", "query")),
+    _tool(
+        "target_info",
+        "What is this file, really: apk/aab/xapk/ipa/dex/elf/"
+        "macho/pe/js/pcap detection, dex and native lib "
+        "inventory, manifest summary, assets and warnings. "
+        "Start here when you don't know what you were handed.",
+        {"path": _PATH}),
+    _tool(
+        "manifest_info",
+        "AndroidManifest summary for an apk/aab: package, "
+        "version, permissions, components and which of them "
+        "are exported. The attack-surface page.",
+        {"path": _PATH}),
+    _tool(
+        "resources",
+        "resources.arsc contents of an apk (or a bare .arsc): "
+        "resource entries with types, configs and values, "
+        "strings included. Limit caps entries returned.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
+        "list_native_libs",
+        "Native .so libraries in an apk/aab/xapk (or a single "
+        ".so, or a directory of them): arch, needed libs, "
+        "exports/imports and symbols per library.",
+        {"path": _PATH}),
+    _tool(
+        "analyze_native",
+        "Native libraries plus the interesting strings in each "
+        "(urls, ips, emails, key-shaped secrets, redacted). "
+        "Limit caps how many libraries get the string pass.",
+        {"path": _PATH, "limit": _LIMIT, "pattern": _PATTERN}),
+    _tool(
+        "native_strings",
+        "Printable strings (ascii + utf16le) from native .so "
+        "libraries in an apk, or a single .so. Optional lib "
+        "substring picks one library, pattern filters strings.",
+        {"path": _PATH,
+         "lib": {"type": "string",
+                 "description": "optional library name/path "
+                                "substring, e.g. libfoo.so"},
+         "pattern": _PATTERN, "limit": _LIMIT,
+         "min_len": {"type": "integer", "default": 4,
+                     "minimum": 1, "maximum": 64,
+                     "description": "minimum string length"}}),
+    _tool(
+        "endpoints",
+        "Urls, hosts, ips, emails and key-shaped secrets "
+        "classified out of every dex string in an apk. Secrets "
+        "are redacted to type + a truncated preview, urls have "
+        "sensitive query values masked. Limit caps rows "
+        "returned, counts are totals.",
+        {"path": _PATH, "pattern": _PATTERN, "limit": _LIMIT}),
+    _tool(
+        "analyze_binary",
+        "Analyze a single binary, format auto-detected: ELF "
+        "(.so/executable), Mach-O (incl. fat), or PE "
+        "(.exe/.dll). Sections/segments, imports/exports, "
+        "symbols, needed libraries. Zip-like targets fall "
+        "back to target_info.",
+        {"path": _PATH}),
+    _tool(
+        "analyze_ipa",
+        "Inspect an iOS .ipa: bundle id, version, executable "
+        "Mach-O summary, frameworks, Info.plist highlights, "
+        "provisioning profile and entitlements.",
+        {"path": _PATH}),
+    _tool(
+        "analyze_pcap",
+        "Summarize a .pcap/.pcapng capture: packets, protocols, "
+        "talkers, ports, DNS names, HTTP hosts/paths and TLS "
+        "SNI. Packet payloads are not returned.",
+        {"path": _PATH}),
+    _tool(
+        "analyze_js",
+        "Analyze a JS file/bundle: urls and endpoints it "
+        "calls, key-shaped secrets (redacted), and bundle "
+        "structure hints. For the web half of a hybrid app.",
+        {"path": _PATH}),
 ]
 
 _BROWSE_TOOLS = ("list_classes", "list_methods", "search_strings",
                  "search", "class_info", "show_method", "xrefs")
+# tools backed by sinkpath.formats, imported lazily so a build
+# without it still serves the dex tools
+_FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
+                 "list_native_libs", "analyze_native",
+                 "native_strings", "analyze_binary",
+                 "analyze_ipa", "analyze_pcap", "analyze_js")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -209,6 +296,389 @@ def _query(args):
     return query
 
 
+
+# --- endpoints: classify dex strings, secrets redacted ----------
+# type order is also report order: secrets first, they're the
+# ones you came for
+_ENDPOINT_PATTERNS = [
+    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("github_token", re.compile(
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}"
+        r"|github_pat_[A-Za-z0-9_]{20,})\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("stripe_key", re.compile(
+        r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b")),
+    ("private_key", re.compile(
+        r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("jwt", re.compile(
+        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+        r"\.[A-Za-z0-9_-]{5,}\b")),
+    ("generic_secret", re.compile(
+        r"(?i)\b(api[_-]?key|secret|access[_-]?token|"
+        r"auth[_-]?token|password|passwd)\b\s*[:=]\s*"
+        r"[\"']?([A-Za-z0-9_./+=-]{8,})")),
+    ("url", re.compile(
+        r"https?://(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)"
+        r"(?::\d{1,5})?(?:[/?#][^\s\"<>\\)\]]*)?")),
+    ("email", re.compile(
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("ip", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}"
+                      r"(?::\d{1,5})?\b")),
+]
+_SECRET_TYPES = {name for name, _rx in _ENDPOINT_PATTERNS[:8]}
+_URL_SECRET_Q = re.compile(
+    r"(?i)([?&](?:api[_-]?key|key|token|secret|password|passwd|"
+    r"auth|access_token)=)[^&#\s]+")
+_URL_USERINFO = re.compile(r"(://[^:/@\s]+:)[^@\s]+@")
+
+
+def _redact(value):
+    # enough to recognize it in the apk, not enough to use it
+    if len(value) <= 8:
+        return value[:2] + "…"
+    return f"{value[:4]}…({len(value)} chars)"
+
+
+def _classify_strings(values, pattern=None, limit=100):
+    found = {}      # (type, value) -> strings it appeared in
+    for text in values:
+        if not text or len(text) < 4:
+            continue
+        # a 64k string constant is a banner/json blob, the
+        # endpoint is near the front if it's anywhere
+        text = text[:20000]
+        for kind, rx in _ENDPOINT_PATTERNS:
+            for m in rx.finditer(text):
+                if kind == "generic_secret":
+                    value = f"{m.group(1).lower()}: " \
+                        + _redact(m.group(2))
+                elif kind == "url":
+                    value = m.group().rstrip(".,;:")
+                    value = _URL_USERINFO.sub(r"\1…@", value)
+                    value = _URL_SECRET_Q.sub(r"\1[redacted]", value)
+                    host = re.match(r"https?://([^/:?#]+)", value)
+                    if host:
+                        key = ("host", host.group(1).lower())
+                        found[key] = found.get(key, 0) + 1
+                elif kind == "ip":
+                    host = m.group().split(":")[0]
+                    if any(int(o) > 255 for o in host.split(".")):
+                        continue
+                    value = m.group()
+                elif kind in _SECRET_TYPES:
+                    value = _redact(m.group())
+                else:
+                    value = m.group()
+                key = (kind, value)
+                found[key] = found.get(key, 0) + 1
+    order = {name: i for i, (name, _rx)
+             in enumerate(_ENDPOINT_PATTERNS)}
+    order["host"] = order["url"] + 0.5
+    rows = [{"type": kind, "value": value, "count": n}
+            for (kind, value), n in found.items()
+            if not pattern or pattern.lower() in value.lower()
+            or pattern.lower() in kind]
+    rows.sort(key=lambda r: (order.get(r["type"], 99), r["value"]))
+    counts = {}
+    for row in rows:
+        counts[row["type"]] = counts.get(row["type"], 0) + 1
+    return {"counts": counts, "total": len(rows),
+            "endpoints": rows[:limit],
+            "truncated": len(rows) > limit}
+
+
+def _endpoints(path, args):
+    browser = _get_browser(path)
+    return _classify_strings(browser.string_values(),
+                             pattern=_pattern(args),
+                             limit=_limit(args))
+
+
+# --- formats-backed tools ----------------------------------------
+# sinkpath.formats is a separate module (elf/macho/pe/ipa/pcap/
+# js/arsc). import it lazily and fail with a sentence, not a
+# traceback, if a build doesn't have it yet.
+def _formats(tool):
+    try:
+        from . import formats
+    except ImportError as e:
+        raise DexError(
+            f"{tool} needs sinkpath.formats, which isn't in "
+            f"this build ({e}); the dex tools still work") from None
+    return formats
+
+
+def _jsonable(value, depth=0):
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if depth > 12:
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v, depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v, depth + 1) for v in value]
+    if hasattr(value, "to_dict"):
+        return _jsonable(value.to_dict(), depth + 1)
+    return str(value)
+
+
+def _fmt_call(tool, fn_name, *args, **kwargs):
+    fn = getattr(_formats(tool), fn_name, None)
+    if fn is None:
+        raise DexError(
+            f"{tool}: sinkpath.formats doesn't provide "
+            f"{fn_name}() in this build")
+    try:
+        return _jsonable(fn(*args, **kwargs))
+    except DexError:
+        raise
+    except Exception as e:
+        # FormatsError and friends: message is the useful part
+        raise DexError(str(e) or type(e).__name__) from None
+
+
+def _truncate_rows(result, limit, keys=("entries", "strings",
+                                         "resources", "assets")):
+    if isinstance(result, dict):
+        result = dict(result)
+        for key in keys:
+            rows = result.get(key)
+            if isinstance(rows, list) and len(rows) > limit:
+                result[key] = rows[:limit]
+                result[key + "_total"] = len(rows)
+                result[key + "_truncated"] = True
+    return result
+
+
+def _native_libs(path):
+    libs = _fmt_call("list_native_libs", "list_native", path)
+    if isinstance(libs, dict):
+        libs = libs.get("libraries") or libs.get("native") or []
+    if not isinstance(libs, list):
+        raise DexError("list_native returned something unexpected")
+    return libs
+
+
+def _native_blob(path, entry):
+    """bytes of one .so: zip entry, nested-apk entry, dir file,
+    or the single file itself"""
+    cap = 64 * 1024 * 1024
+    if "!/" in entry:       # xapk: base.apk!/lib/arm64/libx.so
+        outer, inner = entry.split("!/", 1)
+        with zipfile.ZipFile(path) as zf:
+            blob = zf.read(outer)
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            info = zf.getinfo(inner)
+            if info.file_size > cap:
+                raise DexError(f"{entry}: too big")
+            return zf.read(inner)
+    if os.path.isdir(path):
+        full = os.path.normpath(os.path.join(path, entry))
+        if not full.startswith(os.path.abspath(path)):
+            raise DexError(f"bad native path {entry}")
+        with open(full, "rb") as fh:
+            return fh.read(cap + 1)
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as zf:
+            info = zf.getinfo(entry)
+            if info.file_size > cap:
+                raise DexError(f"{entry}: too big")
+            return zf.read(entry)
+    with open(path, "rb") as fh:
+        return fh.read(cap + 1)
+
+
+def _elf_strings(tool, blob, pattern=None, limit=100, min_len=4):
+    fn = getattr(_formats(tool), "elf_strings", None)
+    if fn is None:
+        raise DexError(f"{tool}: sinkpath.formats doesn't "
+                       "provide elf_strings() in this build")
+    try:
+        out = fn(blob, min_len=min_len, limit=limit,
+                 pattern=pattern)
+    except TypeError:
+        # older/narrower signature: filter and cap ourselves
+        out = fn(blob)
+        if pattern:
+            out = [s for s in out if pattern in s]
+        out = out[:limit]
+    return _jsonable(out)
+
+
+def _pick_libs(libs, want):
+    if not want:
+        return libs
+    picked = [lib for lib in libs
+              if want.lower() in str(lib.get("path", "")).lower()]
+    if not picked:
+        names = ", ".join(str(lib.get("path", "?"))
+                          for lib in libs[:20])
+        raise DexError(f"no native library matching {want!r}"
+                       + (f" (have: {names})" if names else ""))
+    return picked
+
+
+def _native_strings(path, args):
+    want = args.get("lib")
+    if want is not None and not isinstance(want, str):
+        raise DexError("lib must be a string")
+    try:
+        min_len = int(args.get("min_len", 4))
+    except (TypeError, ValueError):
+        raise DexError("min_len must be an integer") from None
+    libs = _pick_libs(_native_libs(path), want)
+    # every lib in a fat apk at 1000 strings each is a context
+    # flood; cap the library count unless one was picked
+    cap = len(libs) if want else min(len(libs), 10)
+    out = []
+    for lib in libs[:cap]:
+        entry = str(lib.get("path", ""))
+        if lib.get("error"):
+            out.append({"path": entry, "error": lib["error"],
+                        "strings": []})
+            continue
+        try:
+            blob = _native_blob(path, entry)
+            strings = _elf_strings(
+                "native_strings", blob, pattern=_pattern(args),
+                limit=_limit(args),
+                min_len=max(1, min(64, min_len)))
+        except Exception as e:
+            out.append({"path": entry, "error": str(e),
+                        "strings": []})
+            continue
+        out.append({"path": entry, "strings": strings,
+                    "count": len(strings)})
+    return {"libraries": out, "library_count": len(libs),
+            "truncated_libs": len(libs) > cap}
+
+
+def _analyze_native(path, args):
+    libs = _native_libs(path)
+    limit = _limit(args)
+    out = []
+    for lib in libs[:limit]:
+        entry = dict(lib) if isinstance(lib, dict) else {"path": lib}
+        # symbol tables can be thousands of rows; the summary
+        # is the point here, list_native_libs has the full thing
+        for key in ("symbols", "exports", "imports"):
+            rows = entry.get(key)
+            if isinstance(rows, list) and len(rows) > 100:
+                entry[key] = rows[:100]
+                entry[key + "_total"] = len(rows)
+        if not entry.get("error"):
+            try:
+                blob = _native_blob(path, str(entry.get("path", "")))
+                strings = _elf_strings(
+                    "analyze_native", blob,
+                    pattern=_pattern(args), limit=1000)
+                entry["interesting"] = _classify_strings(
+                    strings, limit=50)
+            except Exception as e:
+                entry["strings_error"] = str(e)
+        out.append(entry)
+    return {"count": len(libs), "libraries": out,
+            "truncated": len(libs) > limit}
+
+
+def _manifest_info(path):
+    exported = []
+    # exported components from our own manifest parser, as a
+    # cross-check / fallback whatever formats says
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as zf:
+                if "AndroidManifest.xml" in zf.namelist():
+                    from .analysis import parse_manifest_exported
+                    exported = sorted(
+                        c[1:-1].replace("/", ".") for c in
+                        parse_manifest_exported(
+                            zf.read("AndroidManifest.xml")))
+    except Exception:
+        exported = []
+    try:
+        info = _fmt_call("manifest_info", "inspect_target", path)
+    except DexError as e:
+        if "sinkpath.formats" not in str(e):
+            raise
+        return {"path": path, "manifest": None,
+                "exported_components": exported,
+                "note": str(e)}
+    if not isinstance(info, dict):
+        return {"path": path, "manifest": info,
+                "exported_components": exported}
+    return {"path": path, "kind": info.get("kind"),
+            "name": info.get("name"),
+            "manifest": info.get("manifest"),
+            "exported_components": exported,
+            "dex": info.get("dex"),
+            "native_count": len(info.get("native") or []),
+            "warnings": info.get("warnings")}
+
+
+_MACHO_MAGICS = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+                 b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+                 b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+                 b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
+
+
+def _analyze_binary(path):
+    if os.path.isdir(path):
+        raise DexError("analyze_binary wants a file; "
+                       "use target_info for a directory")
+    size = os.path.getsize(path)
+    if size > 256 * 1024 * 1024:
+        raise DexError("binary too big to analyze in one go")
+    with open(path, "rb") as fh:
+        blob = fh.read()
+    name = os.path.basename(path)
+    if blob[:4] == b"\x7fELF":
+        return {"format": "elf", "path": path,
+                "result": _fmt_call("analyze_binary", "parse_elf",
+                                    blob, name)}
+    if blob[:4] in _MACHO_MAGICS:
+        return {"format": "macho", "path": path,
+                "result": _fmt_call("analyze_binary",
+                                    "parse_macho", blob, name)}
+    if blob[:2] == b"MZ":
+        return {"format": "pe", "path": path,
+                "result": _fmt_call("analyze_binary", "parse_pe",
+                                    blob, name)}
+    # apk/ipa/dex/js/pcap/whatever: let formats identify it
+    info = _fmt_call("analyze_binary", "inspect_target", path)
+    kind = info.get("kind") if isinstance(info, dict) else None
+    return {"format": kind or "unknown", "path": path,
+            "result": info}
+
+
+def _format_tool(name, path, args):
+    if name == "target_info":
+        return _fmt_call(name, "inspect_target", path)
+    if name == "manifest_info":
+        return _manifest_info(path)
+    if name == "resources":
+        return _truncate_rows(
+            _fmt_call(name, "read_resources", path), _limit(args))
+    if name == "list_native_libs":
+        return {"count": len(libs := _native_libs(path)),
+                "libraries": libs}
+    if name == "analyze_native":
+        return _analyze_native(path, args)
+    if name == "native_strings":
+        return _native_strings(path, args)
+    if name == "analyze_binary":
+        return _analyze_binary(path)
+    if name == "analyze_ipa":
+        return _fmt_call(name, "inspect_ipa", path)
+    if name == "analyze_pcap":
+        return _fmt_call(name, "parse_pcap", path)
+    return _fmt_call(name, "analyze_js", path)
+
+
 def _call(name, args):
     if not isinstance(args, dict):
         raise DexError("arguments must be an object")
@@ -222,6 +692,10 @@ def _call(name, args):
             report.paths = [p for p in report.paths if p.tainted]
             report.unreachable_sinks = []
         return report.to_dict()
+    if name == "endpoints":
+        return _endpoints(path, args)
+    if name in _FORMAT_TOOLS:
+        return _format_tool(name, path, args)
     if name not in _BROWSE_TOOLS:
         raise DexError(f"unknown tool {name}")
     browser = _get_browser(path)

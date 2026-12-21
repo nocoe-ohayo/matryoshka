@@ -92,9 +92,12 @@ claude mcp add sinkpath -- sinkpath mcp
 { "mcpServers": { "sinkpath": { "command": "sinkpath", "args": ["mcp"] } } }
 ```
 
-9 tools: analyze_apk, tainted_paths, list_classes,
+20 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
-xrefs. parsed apk is cached between calls, follow-ups are fast.
+xrefs, target_info, manifest_info, resources, list_native_libs,
+analyze_native, native_strings, endpoints, analyze_binary,
+analyze_ipa, analyze_pcap, analyze_js. parsed apk is cached
+between calls, follow-ups are fast.
 
 ## vs rea, honestly
 
@@ -115,11 +118,10 @@ also takes a directory of dex. multi-dex apk fine, first dex
 wins on duplicate classes like ART.
 
 real numbers, my machine: a 55mb apk, 6 dex, 265k methods,
-about 40s for the full taint run, 105 tainted paths. (was 119
-before i fixed if-lez having the wrong length in the opcode
-table, desync was inventing paths. oops.) browsing the same
-apk: open ~16s, then search/strings/show are all under half a
-second. pure python, it is what it is.
+105 tainted paths, full run about 15s now (was 40s, profiled
+and cut the hot loops; same 105 paths before/after). browsing
+the same apk: search/strings/show all under half a second
+after open. pure python, it is what it is.
 
 blind spots, said out loud in the output: reflection and
 invoke-custom call sites are counted, paths through them are
@@ -128,6 +130,34 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 33 tests,
+tests: `python3 -m unittest discover -s tests` — 63 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
+
+## not just apk anymore
+
+same zero-dep parser idea, other formats i kept needing:
+
+```
+sinkpath info app.aab            # apk/aab/xapk/ipa/... what is this
+sinkpath native app.apk          # .so list: arch, exports, jni
+sinkpath native app.apk --pattern https://   # strings in the .so files
+sinkpath resources app.apk       # resources.arsc packages/types/entries
+sinkpath binary libfoo.so        # ELF. also Mach-O and PE by magic
+sinkpath binary app.exe
+sinkpath ipa app.ipa             # bundle id, mach-o, frameworks, provisioning
+sinkpath pcap capture.pcap       # dns, http hosts, tls sni, ip/port tops
+sinkpath js bundle.js            # urls, endpoints, secrets (redacted), frameworks
+```
+
+aab works as a target for the normal path analysis too
+(base/dex + module dex), xapk/apks get opened up for info/native.
+dex versions 035-041 and compact dex are recognised (cdex says
+so instead of pretending). html report filters/sorts/groups,
+copy-path button, dark/light, print css, still one file.
+
+honest scope: native is symbols/strings/imports, not a
+disassembler. pcap is summary not wireshark. js is bundle
+triage not a deobfuscator. the apk path-walking is still the
+deep part, these are the "first five minutes on a new file"
+part so i stop installing three tools for that.

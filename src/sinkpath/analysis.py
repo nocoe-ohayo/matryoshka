@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .dex import (INVOKE_OPS, INVOKE_STATIC, NO_INDEX, DexError, MethodRef,
-                  decode, invoke_regs, parse_dex, parse_proto)
+                  decode, invoke_regs, parse_dexes, parse_proto,
+                  scan_invokes)
 
 # ---- sources: where attacker-ish data enters ------------------------------
 # (owner, name) exact, plus name-only patterns for getters on
@@ -178,6 +179,7 @@ _COMPONENT_SUPERS = (
 )
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+_COMPONENT_SET = frozenset(_COMPONENT_SUPERS)
 # invoke-virtual / invoke-interface (+range forms): the runtime
 # class picks the override, not the class named in the ref
 _DISPATCH_OPS = {0x6E, 0x72, 0x74, 0x78, 0xFE, 0xFF}
@@ -311,19 +313,39 @@ class Analyzer:
         self._entries_cache = None
         self._resolve_cache = {}
         self._capped_refs = set()
+        # sink/source answers per method ref. without these,
+        # every invoke in every taint round walked the ancestor
+        # set and built throwaway MethodRefs to ask the same
+        # question millions of times. that was the profile.
+        self._sink_cache = {}
+        self._source_cache = {}
+        self._component_cache = {}
+        self._programs = {}    # key -> compiled taint program
+        # decoded Insns are lazy now (browse show/xrefs ask for
+        # one method at a time). decoding all 3.8M instructions
+        # up front just to find the invokes was pure waste;
+        # scan_invokes walks the units without objects.
         self._decoded = {}
         self._dex_of = {}
-        self._invokes = {}   # key -> [(pc, method_idx, regs)]
+        self._invokes = {}   # key -> [(pc, op, method_idx, regs)]
         for dex in dexes:
             for m in dex.defined:
                 if self.defined.get(m.ref.key()) is m:
-                    insns = list(decode(m.insns))
-                    self._decoded[m.ref.key()] = insns
+                    invokes, custom = scan_invokes(m.insns)
+                    self._invokes[m.ref.key()] = invokes
                     self._dex_of[m.ref.key()] = dex
-                    self._invokes[m.ref.key()] = [
-                        (i.pc, i.op, *invoke_regs(i)) for i in insns
-                        if i.op in INVOKE_OPS]
+                    # invoke-custom (lambdas) hides its target in
+                    # a call-site, count it as a blind spot
+                    self.reflection_calls += custom
         self._build_edges()
+
+    def decoded(self, key):
+        """[Insn] for one defined method, decoded on demand"""
+        got = self._decoded.get(key)
+        if got is None:
+            got = list(decode(self.defined[key].insns))
+            self._decoded[key] = got
+        return got
 
     # -- hierarchy ------------------------------------------------------
     def ancestors(self, cls):
@@ -370,7 +392,10 @@ class Analyzer:
             out = [cand for cand in
                    self._by_name_proto.get((ref.name, ref.proto), ())
                    if cand.ref.owner in under]
-            if exact is not None and exact not in out:
+            # identity, not `exact not in out`: DefinedMethod
+            # __eq__ compares the whole insns tuple
+            if exact is not None and \
+                    all(cand is not exact for cand in out):
                 out.append(exact)
             if len(out) > 24:
                 # iterator/click-listener style dispatch. picking
@@ -382,38 +407,56 @@ class Analyzer:
         return out
 
     def sink_of(self, ref):
+        key = ref.key()
+        if key in self._sink_cache:
+            return self._sink_cache[key]
         hit = _sink_of(ref)
-        if hit:
-            return hit
-        for anc in self.ancestors(ref.owner):
-            hit = _SINKS.get((anc, ref.name))
-            if hit:
-                return hit
-        return None
+        if not hit:
+            for anc in self.ancestors(ref.owner):
+                hit = _SINKS.get((anc, ref.name))
+                if hit:
+                    break
+        self._sink_cache[key] = hit
+        return hit
 
     def is_source(self, ref):
-        if _is_source(ref):
-            return True
-        return any(_is_source(MethodRef(anc, ref.name, ref.proto))
-                   for anc in self.ancestors(ref.owner))
+        key = ref.key()
+        if key in self._source_cache:
+            return self._source_cache[key]
+        hit = _is_source(ref)
+        if not hit:
+            # same check _is_source does, without building a
+            # MethodRef per ancestor to ask it
+            name = ref.name
+            for anc in self.ancestors(ref.owner):
+                if (anc, name) in _SOURCE_EXACT or (
+                        anc == "Landroid/content/Intent;"
+                        and _SOURCE_NAME_RE.match(name)):
+                    hit = True
+                    break
+        self._source_cache[key] = hit
+        return hit
 
     def _build_edges(self):
+        resolve, edges = self.resolve, self.edges
+        capped_refs = self._capped_refs
         for key, dex in self._dex_of.items():
-            for _pc, op, idx, _regs in self._invokes.get(key, ()): 
-                if idx < len(dex.methods):
-                    ref = dex.methods[idx]
-                    if (ref.owner, ref.name) in _REFLECTION:
-                        self.reflection_calls += 1
-                    self.resolve(ref, op in _DISPATCH_OPS)
-                    if ref.key() in self._capped_refs:
-                        self.capped_dispatch += 1
-                    for target in self.resolve(ref, op in _DISPATCH_OPS):
-                        self.edges[key].add(target.ref.key())
-            # invoke-custom (lambdas) hides its target in a
-            # call-site, count it as a blind spot
-            self.reflection_calls += sum(
-                1 for i in self._decoded.get(key, ())
-                if i.op in (0xFA, 0xFB))
+            methods = dex.methods
+            out = None
+            for _pc, op, idx, _regs in self._invokes.get(key, ()):
+                if idx >= len(methods):
+                    continue
+                ref = methods[idx]
+                if (ref.owner, ref.name) in _REFLECTION:
+                    self.reflection_calls += 1
+                targets = resolve(ref, op in _DISPATCH_OPS)
+                if ref.key() in capped_refs:
+                    self.capped_dispatch += 1
+                if targets:
+                    if out is None:
+                        out = edges[key]
+                    for target in targets:
+                        out.add(target.ref.key())
 
     # -- taint ------------------------------------------------------------
     def _param_regs(self, m):
@@ -438,146 +481,214 @@ class Analyzer:
             self._bit_labels[self._source_bits[label]] = label
         return self._source_bits[label]
 
+    # taint programs: a method gets compiled once into a tuple
+    # of small ops with everything that doesn't change between
+    # rounds already resolved (invoke targets, sink/source,
+    # field keys, wide-arg grouping). rounds then just push
+    # bitmasks around. before this, every round re-decoded,
+    # re-resolved and re-asked sink_of/is_source per invoke,
+    # 12 rounds deep on a real apk.
+    # op codes: 0 move, 1 move-result, 2 zero, 3 return,
+    # 4 pending=0, 5 aput, 6 iget, 7 iput, 8 sget, 9 sput,
+    # 10 binop, 11 binop/2addr, 12 invoke
+    def _compile(self, m, dex):
+        key = m.ref.key()
+        got = self._programs.get(key)
+        if got is not None:
+            return got
+        prog = []
+        append = prog.append
+        field_reads = set()
+        fields, methods = dex.fields, dex.methods
+        for insn in decode(m.insns):
+            op, a = insn.op, insn.a
+            if op in (0x01, 0x04, 0x07) or 0x7B <= op <= 0x8F \
+                    or 0xD0 <= op <= 0xE2:
+                append((0, a & 0xF, a >> 4))
+            elif op in (0x02, 0x05, 0x08):
+                append((0, a, insn.b))
+            elif op in (0x03, 0x06, 0x09):
+                append((0, insn.units[1], insn.units[2]))
+            elif op in (0x0A, 0x0B, 0x0C):
+                append((1, a))
+            elif op == 0x0D or op in (
+                    0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+                    0x19, 0x1A, 0x1B, 0x1C, 0x22) \
+                    or op in (0x20, 0x21, 0x23):
+                append((2, a))
+            elif op in (0x0F, 0x10, 0x11):
+                append((3, a))
+            elif op in (0x24, 0x25):
+                append((4,))    # filled-new-array, consts only-ish
+            elif 0x44 <= op <= 0x4A:
+                append((0, a, insn.b & 0xFF))
+            elif 0x4B <= op <= 0x51:
+                append((5, insn.b & 0xFF, a))
+            elif 0x52 <= op <= 0x58:
+                fk = fields[insn.b].key() \
+                    if insn.b < len(fields) else None
+                if fk is not None:
+                    field_reads.add(fk)
+                append((6, a & 0xF, a >> 4, fk))
+            elif 0x59 <= op <= 0x5F:
+                if insn.b < len(fields):
+                    append((7, a & 0xF, fields[insn.b].key()))
+            elif 0x60 <= op <= 0x66:
+                if insn.b < len(fields):
+                    fk = fields[insn.b].key()
+                    field_reads.add(fk)
+                    append((8, a, fk))
+                else:
+                    append((2, a))
+            elif 0x67 <= op <= 0x6D:
+                if insn.b < len(fields):
+                    append((9, a, fields[insn.b].key()))
+            elif 0x90 <= op <= 0xAF:
+                append((10, a, insn.b & 0xFF, insn.b >> 8))
+            elif 0xB0 <= op <= 0xCF:
+                append((11, a & 0xF, a >> 4))
+            elif op in INVOKE_OPS:
+                append((12, self._invoke_info(insn, dex, methods)))
+            # everything else (branches, cmp, monitor, throw,
+            # check-cast, invoke-custom, const-method-handle,
+            # unused) moves no taint we track. same as before.
+        params = tuple((reg, 1 << idx)
+                       for reg, idx, _t in self._param_regs(m)
+                       if idx < 16)
+        got = (tuple(prog), frozenset(field_reads), params)
+        self._programs[key] = got
+        return got
+
+    def _invoke_info(self, insn, dex, methods):
+        op = insn.op
+        idx, arg_regs = invoke_regs(insn)
+        if idx >= len(methods):
+            return None     # pending = 0, nothing else happens
+        ref = methods[idx]
+        # wide args eat two registers, summaries speak logical
+        # arg index. group the physical regs per logical arg.
+        param_types, ret = parse_proto(ref.proto)
+        types = ([] if op in INVOKE_STATIC else [ref.owner]) \
+            + param_types
+        groups, pi = [], 0
+        for t in types:
+            if t in ("J", "D"):
+                groups.append(tuple(
+                    r for r in arg_regs[pi:pi + 2]))
+                pi += 2
+            else:
+                groups.append(tuple(arg_regs[pi:pi + 1]))
+                pi += 1
+        if not groups:
+            groups = [(r,) for r in arg_regs]
+        sink = self.sink_of(ref)
+        if ret == "V":
+            # mutating call: intent.setData(tainted), new
+            # ProcessBuilder(tainted), list.add(x). the object
+            # itself is tainted now, so a later
+            # startActivity(intent)/pb.start() sees it. callsites
+            # still recorded, sink-in-callee needs them.
+            targets = tuple(t.ref.key() for t in
+                            self.resolve(ref, op in _DISPATCH_OPS))
+            mutate = op not in INVOKE_STATIC and bool(arg_regs)
+            return (ref, insn.pc, sink, tuple(groups),
+                    arg_regs[0] if mutate else -1, 0, targets)
+        if self.is_source(ref):
+            return (ref, insn.pc, sink, tuple(groups), -1, 1,
+                    self._source_bit(ref.pretty()))
+        targets = tuple(t.ref.key() for t in
+                         self.resolve(ref, op in _DISPATCH_OPS))
+        return (ref, insn.pc, sink, tuple(groups), -1, 2, targets)
+
     def _taint_method(self, m, dex):
-        regs = {}
-        for reg, idx, _t in self._param_regs(m):
-            if idx < 16:
-                regs[reg] = 1 << idx
+        prog, _reads, params = self._compile(m, dex)
+        regs = dict(params)
+        get = regs.get
         hits = []          # (sink_ref, category, severity, mask, pc)
         callsites = []
         field_changed = set()
+        field_taint = self.field_taint
+        summaries = self.summaries
         pending = 0
         returns = 0
-        get = regs.get
-        for insn in self._decoded.get(m.ref.key(), ()):
-            op, a = insn.op, insn.a
-            if op in (0x01, 0x04, 0x07):
-                regs[a & 0xF] = get(a >> 4, 0)
-            elif op in (0x02, 0x05, 0x08):
-                regs[a] = get(insn.b, 0)
-            elif op in (0x03, 0x06, 0x09):
-                regs[insn.units[1]] = get(insn.units[2], 0)
-            elif op in (0x0A, 0x0B, 0x0C):
-                regs[a] = pending
-            elif op == 0x0D:
-                regs[a] = 0
-            elif op in (0x0F, 0x10, 0x11):
-                returns |= get(a, 0)
-            elif op in (0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
-                        0x19, 0x1A, 0x1B, 0x1C, 0x22):
-                regs[a] = 0
-            elif op in (0x1F,):
-                pass    # check-cast keeps the same register
-            elif op in (0x20, 0x21, 0x23):
-                regs[a] = 0   # instance-of / array-length / new-array
-            elif op in (0x24, 0x25):
-                pending = 0   # filled-new-array, consts only-ish
-            elif 0x44 <= op <= 0x4A:
-                regs[a] = get(insn.b & 0xFF, 0)
-            elif 0x4B <= op <= 0x51:
-                arr = insn.b & 0xFF
-                regs[arr] = get(arr, 0) | get(a, 0)
-            elif 0x52 <= op <= 0x58:
-                mask = get(a >> 4, 0)
-                if insn.b < len(dex.fields):
-                    mask |= self.field_taint.get(
-                        dex.fields[insn.b].key(), 0)
-                regs[a & 0xF] = mask
-            elif 0x59 <= op <= 0x5F:
-                if insn.b < len(dex.fields):
-                    fk = dex.fields[insn.b].key()
-                    new = self.field_taint.get(fk, 0) | (get(a & 0xF, 0) & ~0xFFFF)
-                    if new != self.field_taint.get(fk, 0):
-                        self.field_taint[fk] = new
-                        field_changed.add(fk)
-            elif 0x60 <= op <= 0x66:
-                regs[a] = self.field_taint.get(
-                    dex.fields[insn.b].key(), 0) \
-                    if insn.b < len(dex.fields) else 0
-            elif 0x67 <= op <= 0x6D:
-                if insn.b < len(dex.fields):
-                    fk = dex.fields[insn.b].key()
-                    new = self.field_taint.get(fk, 0) | (get(a, 0) & ~0xFFFF)
-                    if new != self.field_taint.get(fk, 0):
-                        self.field_taint[fk] = new
-                        field_changed.add(fk)
-            elif 0x7B <= op <= 0x8F:
-                regs[a & 0xF] = get(a >> 4, 0)
-            elif 0x90 <= op <= 0xAF:
-                regs[a] = get(insn.b & 0xFF, 0) | get(insn.b >> 8, 0)
-            elif 0xB0 <= op <= 0xCF:
-                dst = a & 0xF
-                regs[dst] = get(dst, 0) | get(a >> 4, 0)
-            elif 0xD0 <= op <= 0xE2:
-                regs[a & 0xF] = get(a >> 4, 0)
-            elif op in INVOKE_OPS:
-                idx, arg_regs = invoke_regs(insn)
-                if idx >= len(dex.methods):
+        for ins in prog:
+            code = ins[0]
+            if code == 12:
+                info = ins[1]
+                if info is None:
                     pending = 0
                     continue
-                ref = dex.methods[idx]
-                phys = [get(r, 0) for r in arg_regs]
-                # wide args eat two registers, summaries speak
-                # logical arg index. collapse them.
-                _pt, _rt = parse_proto(ref.proto)
-                _types = ([] if op in (0x71, 0x77)
-                          else [ref.owner]) + _pt
-                arg_masks, _pi = [], 0
-                for _t in _types:
-                    _m = phys[_pi] if _pi < len(phys) else 0
-                    if _t in ("J", "D"):
-                        if _pi + 1 < len(phys):
-                            _m |= phys[_pi + 1]
-                        _pi += 2
-                    else:
-                        _pi += 1
-                    arg_masks.append(_m)
-                if not arg_masks:
-                    arg_masks = phys
+                ref, pc, sink, groups, first, kind, payload = info
+                arg_masks = []
                 flat = 0
-                for mask in arg_masks:
+                for group in groups:
+                    mask = 0
+                    for r in group:
+                        mask |= get(r, 0)
+                    arg_masks.append(mask)
                     flat |= mask
-                sink = self.sink_of(ref)
                 if sink:
-                    hits.append((ref, sink[0], sink[1], flat, insn.pc))
-                _params, ret = parse_proto(ref.proto)
-                if ret == "V":
+                    hits.append((ref, sink[0], sink[1], flat, pc))
+                if kind == 0:               # void
                     pending = 0
-                    # mutating call: intent.setData(tainted),
-                    # new ProcessBuilder(tainted), list.add(x).
-                    # the object itself is tainted now, so a later
-                    # startActivity(intent)/pb.start() sees it.
-                    if op not in (0x71, 0x77) and arg_regs:
-                        regs[arg_regs[0]] = \
-                            get(arg_regs[0], 0) | flat
-                    # still record callsite, sink-in-callee
-                    # resolution needs it even for void helpers
-                    for tgt in self.resolve(ref, op in _DISPATCH_OPS):
-                        callsites.append((tgt.ref.key(),
-                                          tuple(arg_masks)))
-                elif self.is_source(ref):
-                    pending = self._source_bit(ref.pretty())
-                else:
-                    targets = self.resolve(ref, op in _DISPATCH_OPS)
-                    for tgt in targets:
-                        callsites.append((tgt.ref.key(),
-                                          tuple(arg_masks)))
-                    if targets:
-                        out = 0
-                        for tgt in targets:
-                            summary = self.summaries.get(
-                                tgt.ref.key(), 0)
-                            out |= summary & ~0xFFFF
-                            bits = summary & 0xFFFF
-                            i = 0
-                            while bits:
-                                if bits & 1 and i < len(arg_masks):
-                                    out |= arg_masks[i]
-                                bits >>= 1
-                                i += 1
-                        pending = out
-                    else:
-                        pending = flat
+                    if first >= 0:
+                        regs[first] = get(first, 0) | flat
+                    if payload:
+                        arg_tuple = tuple(arg_masks)
+                        for tgt in payload:
+                            callsites.append((tgt, arg_tuple))
+                elif kind == 1:             # source
+                    pending = payload
+                elif payload:               # defined callee(s)
+                    arg_tuple = tuple(arg_masks)
+                    out = 0
+                    for tgt in payload:
+                        callsites.append((tgt, arg_tuple))
+                        summary = summaries.get(tgt, 0)
+                        out |= summary & ~0xFFFF
+                        bits, i = summary & 0xFFFF, 0
+                        while bits:
+                            if bits & 1 and i < len(arg_masks):
+                                out |= arg_masks[i]
+                            bits >>= 1
+                            i += 1
+                    pending = out
+                else:                       # external, pass through
+                    pending = flat
+            elif code == 0:
+                regs[ins[1]] = get(ins[2], 0)
+            elif code == 2:
+                regs[ins[1]] = 0
+            elif code == 1:
+                regs[ins[1]] = pending
+            elif code == 10:
+                regs[ins[1]] = get(ins[2], 0) | get(ins[3], 0)
+            elif code == 11:
+                dst = ins[1]
+                regs[dst] = get(dst, 0) | get(ins[2], 0)
+            elif code == 6:
+                mask = get(ins[2], 0)
+                if ins[3] is not None:
+                    mask |= field_taint.get(ins[3], 0)
+                regs[ins[1]] = mask
+            elif code == 8:
+                regs[ins[1]] = field_taint.get(ins[2], 0)
+            elif code == 7 or code == 9:
+                # only resolved source bits stick to fields, a
+                # param bit would be meaningless in another method
+                fk = ins[2]
+                new = field_taint.get(fk, 0) | \
+                    (get(ins[1], 0) & ~0xFFFF)
+                if new != field_taint.get(fk, 0):
+                    field_taint[fk] = new
+                    field_changed.add(fk)
+            elif code == 3:
+                returns |= get(ins[1], 0)
+            elif code == 5:
+                arr = ins[1]
+                regs[arr] = get(arr, 0) | get(ins[2], 0)
+            else:                           # code 4
+                pending = 0
         return returns, hits, callsites, field_changed
 
     def _reachable(self):
@@ -602,19 +713,52 @@ class Analyzer:
         reachable = self._reachable()
         self._calls_by_caller = {}
         raw_hits = {}
-        for _ in range(rounds):
-            changed = False
-            for key in sorted(reachable):
+        # worklist instead of "rerun every reachable method 12
+        # times". a method's output only depends on its callees'
+        # summaries and the field taint it reads, so after the
+        # first full round only callers of a changed summary /
+        # readers of a changed field can produce anything new.
+        # everything is monotonic (masks only grow), and the
+        # round cap still applies, so the state after each round
+        # is the same as the dumb version -- just with most of
+        # the 700k method runs skipped. hits changing alone
+        # schedules nothing: hits are output, nothing reads them.
+        callers = defaultdict(set)
+        for caller in reachable:
+            for tgt in self.edges.get(caller, ()):
+                if tgt in reachable:
+                    callers[tgt].add(caller)
+        field_readers = None    # built after round 1 compiles all
+        ordered = sorted(reachable)
+        dirty = set(reachable)
+        self._taint_calls = 0
+        for _round in range(rounds):
+            if not dirty:
+                break
+            # one pass in the same sorted order the dumb version
+            # used, skipping clean methods. a summary/field
+            # change dirties its callers/readers: ones later in
+            # the order still run this round (and see the change,
+            # like they would have), ones already passed wait
+            # for the next round. that ordering detail matters
+            # because the round cap can cut propagation off --
+            # delaying everything a full round lost real sources
+            # on the coindesk apk.
+            next_dirty = set()
+            changed_fields = set()
+            for key in ordered:
+                if key not in dirty:
+                    continue
+                dirty.discard(key)
                 m = self.defined[key]
                 returns, hits, callsites, fc = self._taint_method(
                     m, self._dex_of[key])
-                if fc:
-                    changed = True
+                self._taint_calls += 1
                 self._calls_by_caller[key] = callsites
                 merged = returns | self.summaries.get(key, 0)
-                if merged != self.summaries.get(key, 0):
+                summary_changed = merged != self.summaries.get(key, 0)
+                if summary_changed:
                     self.summaries[key] = merged
-                    changed = True
                 old = raw_hits.setdefault(key, {})
                 for ref, cat, sev, mask, pc in hits:
                     k = (ref.key(), pc)
@@ -622,12 +766,36 @@ class Analyzer:
                         if mask & ~old[k][3]:
                             old[k] = (ref, cat, sev,
                                       old[k][3] | mask, pc)
-                            changed = True
                     else:
                         old[k] = (ref, cat, sev, mask, pc)
-                        changed = True
-            if not changed:
-                break
+                changed_fields |= fc
+                if not summary_changed and not fc:
+                    continue
+                affected = set()
+                if summary_changed:
+                    affected |= callers.get(key, set())
+                if field_readers is not None:
+                    for fk in fc:
+                        affected |= field_readers.get(fk, set())
+                # else: round 1, not everything is compiled yet
+                # so field_readers can't be built honestly.
+                # everyone is dirty this round anyway; readers
+                # of fields changed here get seeded below.
+                for other in affected:
+                    if other > key:
+                        dirty.add(other)
+                    else:
+                        next_dirty.add(other)
+            if field_readers is None:
+                field_readers = defaultdict(set)
+                for k2 in reachable:
+                    prog = self._programs.get(k2)
+                    if prog:
+                        for fk in prog[1]:
+                            field_readers[fk].add(k2)
+                for fk in changed_fields:
+                    next_dirty |= field_readers.get(fk, set())
+            dirty = next_dirty
         self.hits = {}
         for key, by_pc in raw_hits.items():
             m = self.defined[key]
@@ -759,8 +927,12 @@ class Analyzer:
             if m.ref.name not in _LIFECYCLE:
                 continue
             exported = m.ref.owner in self.exported
-            component = bool(self.ancestors(m.ref.owner) &
-                             set(_COMPONENT_SUPERS))
+            owner = m.ref.owner
+            component = self._component_cache.get(owner)
+            if component is None:
+                component = bool(self.ancestors(owner) &
+                                 _COMPONENT_SET)
+                self._component_cache[owner] = component
             if exported:
                 out.append((m, "exported"))
             elif component:
@@ -804,24 +976,27 @@ class Analyzer:
         full = self._reachable()
         paths, unreachable = [], []
         self.deep_hits = 0
+        steps_of = {}
         for key, hits in self.hits.items():
             for hit in hits:
                 if key in full and key not in parent:
                     self.deep_hits += 1
                 if key in parent:
-                    steps = []
-                    cur = key
-                    while cur is not None:
-                        steps.append(self.defined[cur].ref)
-                        cur = parent[cur]
-                    steps.reverse()
-                    entry_m, entry_k = kind[steps[0].key()] \
-                        if steps[0].key() in kind else (None, "root")
-                    # entry is steps[0] by construction; find its kind
-                    entry_k = next((k for m, k in entries
-                                    if m.ref.key() == steps[0].key()),
-                                   "root")
-                    paths.append(VulnPath(steps[0], entry_k, steps, hit))
+                    steps = steps_of.get(key)
+                    if steps is None:
+                        steps = []
+                        cur = key
+                        while cur is not None:
+                            steps.append(self.defined[cur].ref)
+                            cur = parent[cur]
+                        steps.reverse()
+                        steps_of[key] = steps
+                    # steps[0] is an entry by construction and
+                    # kind[] remembers which flavour it was
+                    entry_k = kind.get(steps[0].key(),
+                                       (None, "root"))[1]
+                    paths.append(VulnPath(steps[0], entry_k,
+                                          list(steps), hit))
                 else:
                     unreachable.append(hit)
         paths.sort(key=lambda p: (
@@ -848,15 +1023,15 @@ def load_target(path):
                 if f.stat().st_size > 256 * 1024 * 1024:
                     warnings.append(f"{f.name}: too big, skipped")
                     continue
-                dexes.append(parse_dex(f.read_bytes(), f.name))
+                dexes.extend(parse_dexes(f.read_bytes(), f.name))
             except (DexError, OSError) as e:
                 warnings.append(f"{f.name}: {e}")
         return dexes, exported, warnings
     data = p.read_bytes()
-    if data[:4] == b"dex\n":
+    if data[:4] in (b"dex\n", b"cdex"):
         if len(data) > 256 * 1024 * 1024:
             raise DexError("dex too big")
-        return [parse_dex(data, p.name)], exported, warnings
+        return parse_dexes(data, p.name), exported, warnings
     try:
         zf = zipfile.ZipFile(p)
     except zipfile.BadZipFile:
@@ -870,15 +1045,16 @@ def load_target(path):
             if n.endswith(".dex") or n == "AndroidManifest.xml":
                 warnings.append(f"duplicate zip entry {n}, "
                                 "only one copy read")
+        # apk root, or aab base/dex/ + feature modules */dex/
         dex_names = sorted(
             {n for n in names
-             if re.fullmatch(r"classes\d*\.dex", n)},
-            key=lambda n: (len(n), n))
+             if re.fullmatch(r"(?:[^/]+/dex/)?classes\d*\.dex", n)},
+            key=lambda n: (0 if "/" not in n else 1, len(n), n))
         nested = [n for n in names if n.endswith(".dex")
                   and n not in dex_names]
         if nested:
             warnings.append(
-                f"{len(nested)} dex not at apk root "
+                f"{len(nested)} dex not at apk root / aab dex dir "
                 f"({nested[0]}...), not analyzed, "
                 "packed/dynamic code hides there")
         if not dex_names:
@@ -892,7 +1068,7 @@ def load_target(path):
                 warnings.append(f"{n}: too big, skipped")
                 continue
             try:
-                dexes.append(parse_dex(zf.read(n), n))
+                dexes.extend(parse_dexes(zf.read(n), n))
             except (DexError, zipfile.BadZipFile, RuntimeError,
                     NotImplementedError) as e:
                 warnings.append(f"{n}: {e}")

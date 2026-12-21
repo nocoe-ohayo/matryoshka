@@ -456,7 +456,7 @@ class BrowseTest(unittest.TestCase):
             reply = handle({"jsonrpc": "2.0", "id": 1,
                             "method": "tools/list"})
             names = [t["name"] for t in reply["result"]["tools"]]
-            self.assertEqual(len(names), 9)
+            self.assertEqual(len(names), 20)
             for tool, args in (
                     ("list_classes", {"path": apk}),
                     ("search_strings", {"path": apk,

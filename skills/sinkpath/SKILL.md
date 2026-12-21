@@ -1,6 +1,6 @@
 ---
 name: sinkpath
-description: Trace Android APK entry points to dangerous APIs with dataflow, and browse the dex (classes, methods, strings, xrefs, pseudocode) without jadx/java/node. Use when given an APK/dex to audit, asked which exported component can reach exec/loadUrl/startActivity with attacker data, or when you need to look inside an APK and no decompiler is installed. Zero-dependency Python, CLI + MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, and JS bundles (endpoints/secrets/frameworks). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle to audit or look inside and no heavy toolchain is installed. CLI + 20-tool MCP server.
 ---
 
 # sinkpath
@@ -123,3 +123,24 @@ answer is "nothing found, X reflection sites not covered", not
 - don't run the target, don't install it, static only here
 - report paths with entry, sink, source and pc as evidence,
   redact real tokens/keys you find in strings
+
+
+## other formats (same tool)
+
+```bash
+sinkpath info target            # what is this file, dex/native/modules
+sinkpath native app.apk [--pattern TEXT]   # .so arch/exports/jni, strings
+sinkpath resources app.apk      # resources.arsc entries
+sinkpath binary lib.so|app.exe|binary      # ELF / PE / Mach-O by magic
+sinkpath ipa app.ipa            # bundle, mach-o, frameworks, provisioning
+sinkpath pcap cap.pcap          # dns/http/tls-sni/ip/port summary
+sinkpath js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
+```
+
+all take --json. aab is a normal analysis target too.
+native = symbols/strings/imports, NOT disassembly; pcap =
+summary, not wireshark; js = triage, not deobfuscation.
+say those limits out loud, same as reflection blind spots.
+mcp has matching tools: target_info, manifest_info, resources,
+list_native_libs, analyze_native, native_strings, endpoints,
+analyze_binary, analyze_ipa, analyze_pcap, analyze_js (20 total).
