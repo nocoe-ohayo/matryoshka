@@ -1,5 +1,5 @@
 """entry -> sink paths for apks. zero deps, pure python."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from .analysis import analyze, Report, VulnPath, SinkHit  # noqa: F401

@@ -381,6 +381,22 @@ class Analyzer:
         self._resolve_cache[cache_key] = out
         return out
 
+    def sink_of(self, ref):
+        hit = _sink_of(ref)
+        if hit:
+            return hit
+        for anc in self.ancestors(ref.owner):
+            hit = _SINKS.get((anc, ref.name))
+            if hit:
+                return hit
+        return None
+
+    def is_source(self, ref):
+        if _is_source(ref):
+            return True
+        return any(_is_source(MethodRef(anc, ref.name, ref.proto))
+                   for anc in self.ancestors(ref.owner))
+
     def _build_edges(self):
         for key, dex in self._dex_of.items():
             for _pc, op, idx, _regs in self._invokes.get(key, ()): 
@@ -470,7 +486,7 @@ class Analyzer:
             elif 0x59 <= op <= 0x5F:
                 if insn.b < len(dex.fields):
                     fk = dex.fields[insn.b].key()
-                    new = self.field_taint.get(fk, 0) | get(a & 0xF, 0)
+                    new = self.field_taint.get(fk, 0) | (get(a & 0xF, 0) & ~0xFFFF)
                     if new != self.field_taint.get(fk, 0):
                         self.field_taint[fk] = new
                         field_changed.add(fk)
@@ -481,7 +497,7 @@ class Analyzer:
             elif 0x67 <= op <= 0x6D:
                 if insn.b < len(dex.fields):
                     fk = dex.fields[insn.b].key()
-                    new = self.field_taint.get(fk, 0) | get(a, 0)
+                    new = self.field_taint.get(fk, 0) | (get(a, 0) & ~0xFFFF)
                     if new != self.field_taint.get(fk, 0):
                         self.field_taint[fk] = new
                         field_changed.add(fk)
@@ -500,11 +516,28 @@ class Analyzer:
                     pending = 0
                     continue
                 ref = dex.methods[idx]
-                arg_masks = [get(r, 0) for r in arg_regs]
+                phys = [get(r, 0) for r in arg_regs]
+                # wide args eat two registers, summaries speak
+                # logical arg index. collapse them.
+                _pt, _rt = parse_proto(ref.proto)
+                _types = ([] if op in (0x71, 0x77)
+                          else [ref.owner]) + _pt
+                arg_masks, _pi = [], 0
+                for _t in _types:
+                    _m = phys[_pi] if _pi < len(phys) else 0
+                    if _t in ("J", "D"):
+                        if _pi + 1 < len(phys):
+                            _m |= phys[_pi + 1]
+                        _pi += 2
+                    else:
+                        _pi += 1
+                    arg_masks.append(_m)
+                if not arg_masks:
+                    arg_masks = phys
                 flat = 0
                 for mask in arg_masks:
                     flat |= mask
-                sink = _sink_of(ref)
+                sink = self.sink_of(ref)
                 if sink:
                     hits.append((ref, sink[0], sink[1], flat, insn.pc))
                 _params, ret = parse_proto(ref.proto)
@@ -522,7 +555,7 @@ class Analyzer:
                     for tgt in self.resolve(ref, op in _DISPATCH_OPS):
                         callsites.append((tgt.ref.key(),
                                           tuple(arg_masks)))
-                elif _is_source(ref):
+                elif self.is_source(ref):
                     pending = self._source_bit(ref.pretty())
                 else:
                     targets = self.resolve(ref, op in _DISPATCH_OPS)
@@ -634,7 +667,7 @@ class Analyzer:
             for pc, _op, idx, _regs in self._invokes.get(key, ()): 
                 if idx < len(dex.methods):
                     ref = dex.methods[idx]
-                    sink = _sink_of(ref)
+                    sink = self.sink_of(ref)
                     if sink:
                         found[ref.key()] = SinkHit(
                             m.ref, ref, sink[0], sink[1])

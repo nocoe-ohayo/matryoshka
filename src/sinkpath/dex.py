@@ -25,6 +25,8 @@ MAX_FIELD_IDS = 1_000_000
 MAX_METHOD_IDS = 1_000_000
 MAX_CLASS_DEFS = 200_000
 MAX_STRING_SCAN = 65536
+MAX_DEFINED = 600_000
+MAX_TOTAL_INSNS = 30_000_000
 
 
 class DexError(ValueError):
@@ -289,6 +291,8 @@ def _read_class_data(blob, dex, off):
             idx += diff
             if idx >= len(dex.methods):
                 raise DexError("defined method index out of range")
+            if len(dex.defined) >= MAX_DEFINED:
+                raise DexError("too many defined methods")
             method = DefinedMethod(ref=dex.methods[idx], access=access,
                                    dex_name=dex.name)
             if code_off:
@@ -304,6 +308,8 @@ def _read_code(blob, method, off):
     start = off + 16
     if insns_size > 1_000_000 or start + 2 * insns_size > len(blob):
         raise DexError("insns out of bounds")
+    if ins > registers:
+        raise DexError("code_item ins > registers")
     method.registers = registers
     method.ins = ins
     method.insns = struct.unpack_from(f"<{insns_size}H", blob, start)
