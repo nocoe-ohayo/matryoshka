@@ -56,6 +56,23 @@ _SOURCE_EXACT = {
     ("Landroid/widget/TextView;", "getText"),
     ("Landroid/content/ClipData$Item;", "getText"),
     ("Landroid/webkit/WebView;", "getUrl"),
+    ("Landroid/content/Intent;", "getExtras"),
+    ("Landroid/content/Intent;", "getStringArrayExtra"),
+    ("Landroid/content/Intent;", "getStringArrayListExtra"),
+    ("Landroid/app/Activity;", "getIntent"),
+    ("Landroid/content/Context;", "getSharedPreferences"),
+    ("Landroid/net/Uri;", "getQueryParameters"),
+    ("Landroid/net/Uri;", "getPath"),
+    ("Landroid/net/Uri;", "toString"),
+    ("Landroid/content/ClipboardManager;", "getPrimaryClip"),
+    ("Landroid/database/Cursor;", "getString"),
+    ("Landroid/os/Bundle;", "getStringArrayList"),
+    ("Landroidx/fragment/app/Fragment;", "getArguments"),
+    ("Landroid/app/Fragment;", "getArguments"),
+    ("Ljava/io/BufferedReader;", "readLine"),
+    ("Ljava/util/Scanner;", "nextLine"),
+    ("Ljava/lang/System;", "getenv"),
+    ("Landroid/content/ContentResolver;", "query"),
 }
 _SOURCE_NAME_RE = re.compile(
     r"^get(String|CharSequence|Parcelable|Serializable|Bundle)?Extra$")
@@ -99,6 +116,17 @@ _SINKS = {
     ("Ljavax/crypto/Cipher;", "doFinal"): ("crypto", "low"),
     ("Landroid/database/sqlite/SQLiteDatabase;", "execSQL"): ("sql", "high"),
     ("Landroid/database/sqlite/SQLiteDatabase;", "rawQuery"): ("sql", "high"),
+    ("Ljava/lang/ProcessBuilder;", "<init>"): ("command exec", "critical"),
+    ("Landroid/content/Context;", "startActivities"): ("component launch", "medium"),
+    ("Landroid/app/PendingIntent;", "send"): ("component launch", "medium"),
+    ("Landroid/webkit/WebView;", "loadDataWithBaseURL"): ("webview load", "high"),
+    ("Ljava/lang/reflect/Method;", "invoke"): ("reflection invoke", "medium"),
+    ("Ldalvik/system/DexClassLoader;", "loadClass"): ("dynamic code", "high"),
+    ("Ljava/io/File;", "delete"): ("file delete", "low"),
+    ("Landroid/content/Context;", "sendOrderedBroadcast"): ("component launch", "medium"),
+    ("Landroid/telephony/SmsManager;", "sendDataMessage"): ("sms", "high"),
+    ("Ljava/net/HttpURLConnection;", "connect"): ("network", "low"),
+    ("Landroid/app/NotificationManager;", "notify"): ("notification", "low"),
 }
 # name-only sinks where the owner is usually a subclass
 _SINK_NAMES = {
@@ -112,6 +140,14 @@ _REFLECTION = {
     ("Ljava/lang/Class;", "forName"),
     ("Ljava/lang/reflect/Method;", "invoke"),
     ("Ljava/lang/ClassLoader;", "loadClass"),
+    ("Ljava/lang/Class;", "getMethod"),
+    ("Ljava/lang/Class;", "getDeclaredMethod"),
+    ("Ljava/lang/Class;", "getField"),
+    ("Ljava/lang/Class;", "getDeclaredField"),
+    ("Ljava/lang/Class;", "newInstance"),
+    ("Ljava/lang/reflect/Constructor;", "newInstance"),
+    ("Ljava/lang/reflect/Field;", "get"),
+    ("Ljava/lang/reflect/Field;", "set"),
 }
 
 _LIFECYCLE = {
@@ -120,6 +156,8 @@ _LIFECYCLE = {
     "onBind", "onNewIntent", "onActivityResult", "onCreateView",
     "onViewCreated", "onAttach", "query", "insert", "update",
     "delete", "getType", "call", "onMessageReceived",
+    "doWork", "onHandleWork", "onClick", "onReceive",
+    "onMessageReceived", "onNotificationPosted",
 }
 _COMPONENT_SUPERS = (
     "Landroid/app/Activity;", "Landroidx/appcompat/app/AppCompatActivity;",
@@ -127,12 +165,22 @@ _COMPONENT_SUPERS = (
     "Landroid/content/ContentProvider;", "Landroid/app/Application;",
     "Landroidx/fragment/app/Fragment;", "Landroid/app/Fragment;",
     "Lcom/google/firebase/messaging/FirebaseMessagingService;",
+    "Landroidx/activity/ComponentActivity;",
+    "Landroidx/lifecycle/LifecycleService;",
+    "Landroidx/work/ListenableWorker;",
+    "Landroidx/work/Worker;",
+    "Landroid/service/notification/NotificationListenerService;",
+    "Landroid/accessibilityservice/AccessibilityService;",
+    "Landroid/inputmethodservice/InputMethodService;",
+    "Landroid/service/wallpaper/WallpaperService;",
+    "Landroid/app/job/JobService;",
+    "Landroidx/appcompat/app/AppCompatDialogFragment;",
 )
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 # invoke-virtual / invoke-interface (+range forms): the runtime
 # class picks the override, not the class named in the ref
-_DISPATCH_OPS = {0x6E, 0x72, 0x74, 0x78}
+_DISPATCH_OPS = {0x6E, 0x72, 0x74, 0x78, 0xFE, 0xFF}
 
 
 def _is_source(ref: MethodRef) -> bool:
@@ -191,6 +239,7 @@ class Report:
     reflection_calls: int = 0
     capped_dispatch: int = 0
     exported: list = field(default_factory=list)
+    deep_hits: int = 0
 
     def to_dict(self):
         def hit_dict(h):
@@ -200,6 +249,7 @@ class Report:
                 "category": h.category,
                 "severity": h.severity,
                 "tainted": h.tainted,
+                "pc": h.pc,
                 "sources": sorted(str(o) for o in h.origins),
             }
         return {
@@ -210,6 +260,7 @@ class Report:
             "exported_components": self.exported,
             "entries": [e.pretty() for e in self.entries],
             "reflection_calls": self.reflection_calls,
+            "deep_hits_beyond_max_depth": self.deep_hits,
             "capped_dispatch": self.capped_dispatch,
             "warnings": self.warnings,
             "paths": [{
@@ -231,7 +282,8 @@ class Analyzer:
         self.supers = {}
         self.interfaces = defaultdict(set)
         for dex in dexes:
-            self.supers.update(dex.supers)
+            for cls, sup in dex.supers.items():
+                self.supers.setdefault(cls, sup)
             for cls, ifaces in dex.interfaces.items():
                 self.interfaces[cls].update(ifaces)
             for m in dex.defined:
@@ -258,6 +310,7 @@ class Analyzer:
         self._reachable_cache = None
         self._entries_cache = None
         self._resolve_cache = {}
+        self._capped_refs = set()
         self._decoded = {}
         self._dex_of = {}
         self._invokes = {}   # key -> [(pc, method_idx, regs)]
@@ -294,6 +347,14 @@ class Analyzer:
         if cache_key in self._resolve_cache:
             return self._resolve_cache[cache_key]
         exact = self.defined.get(ref.key())
+        if exact is None:
+            # ref names the receiver class, impl may live in a
+            # superclass (MyActivity.startActivity and friends)
+            for anc in self.ancestors(ref.owner):
+                cand = self.defined.get((anc, ref.name, ref.proto))
+                if cand is not None:
+                    exact = cand
+                    break
         if ref.owner == "Ljava/lang/Object;" and ref.name in (
                 "toString", "hashCode", "equals", "clone",
                 "wait", "notify", "notifyAll", "getClass"):
@@ -309,11 +370,13 @@ class Analyzer:
             out = [cand for cand in
                    self._by_name_proto.get((ref.name, ref.proto), ())
                    if cand.ref.owner in under]
+            if exact is not None and exact not in out:
+                out.append(exact)
             if len(out) > 24:
                 # iterator/click-listener style dispatch. picking
                 # 24 of 1986 would be lying, treat as unknown and
                 # say so in the report instead.
-                self.capped_dispatch += 1
+                self._capped_refs.add(ref.key())
                 out = []
         self._resolve_cache[cache_key] = out
         return out
@@ -325,13 +388,16 @@ class Analyzer:
                     ref = dex.methods[idx]
                     if (ref.owner, ref.name) in _REFLECTION:
                         self.reflection_calls += 1
+                    self.resolve(ref, op in _DISPATCH_OPS)
+                    if ref.key() in self._capped_refs:
+                        self.capped_dispatch += 1
                     for target in self.resolve(ref, op in _DISPATCH_OPS):
                         self.edges[key].add(target.ref.key())
             # invoke-custom (lambdas) hides its target in a
             # call-site, count it as a blind spot
             self.reflection_calls += sum(
                 1 for i in self._decoded.get(key, ())
-                if i.op in (0xFC, 0xFD))
+                if i.op in (0xFA, 0xFB))
 
     # -- taint ------------------------------------------------------------
     def _param_regs(self, m):
@@ -384,8 +450,12 @@ class Analyzer:
             elif op in (0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
                         0x19, 0x1A, 0x1B, 0x1C, 0x22):
                 regs[a] = 0
-            elif op == 0x21:
-                regs[a & 0xF] = 0
+            elif op in (0x1F,):
+                pass    # check-cast keeps the same register
+            elif op in (0x20, 0x21, 0x23):
+                regs[a] = 0   # instance-of / array-length / new-array
+            elif op in (0x24, 0x25):
+                pending = 0   # filled-new-array, consts only-ish
             elif 0x44 <= op <= 0x4A:
                 regs[a] = get(insn.b & 0xFF, 0)
             elif 0x4B <= op <= 0x51:
@@ -440,6 +510,13 @@ class Analyzer:
                 _params, ret = parse_proto(ref.proto)
                 if ret == "V":
                     pending = 0
+                    # mutating call: intent.setData(tainted),
+                    # new ProcessBuilder(tainted), list.add(x).
+                    # the object itself is tainted now, so a later
+                    # startActivity(intent)/pb.start() sees it.
+                    if op not in (0x71, 0x77) and arg_regs:
+                        regs[arg_regs[0]] = \
+                            get(arg_regs[0], 0) | flat
                     # still record callsite, sink-in-callee
                     # resolution needs it even for void helpers
                     for tgt in self.resolve(ref, op in _DISPATCH_OPS):
@@ -485,7 +562,7 @@ class Analyzer:
         self._reachable_cache = seen
         return seen
 
-    def run_taint(self, rounds=6):
+    def run_taint(self, rounds=12):
         # only entry-reachable methods get the full treatment.
         # the rest just get scanned for sink names, that's the
         # unreachable list and nobody needs dataflow for dead code.
@@ -494,10 +571,12 @@ class Analyzer:
         raw_hits = {}
         for _ in range(rounds):
             changed = False
-            for key in reachable:
+            for key in sorted(reachable):
                 m = self.defined[key]
-                returns, hits, callsites, _fc = self._taint_method(
+                returns, hits, callsites, fc = self._taint_method(
                     m, self._dex_of[key])
+                if fc:
+                    changed = True
                 self._calls_by_caller[key] = callsites
                 merged = returns | self.summaries.get(key, 0)
                 if merged != self.summaries.get(key, 0):
@@ -513,11 +592,21 @@ class Analyzer:
                             changed = True
                     else:
                         old[k] = (ref, cat, sev, mask, pc)
+                        changed = True
             if not changed:
                 break
         self.hits = {}
         for key, by_pc in raw_hits.items():
             m = self.defined[key]
+            merged = {}
+            for ref, cat, sev, mask, pc in by_pc.values():
+                k = ref.key()
+                if k in merged:
+                    o = merged[k]
+                    merged[k] = (ref, cat, sev, o[3] | mask,
+                                 min(o[4], pc))
+                else:
+                    merged[k] = (ref, cat, sev, mask, pc)
             self.hits[key] = [
                 SinkHit(m.ref, ref, cat, sev,
                         frozenset(self._bit_labels[b]
@@ -525,7 +614,7 @@ class Analyzer:
                         pc,
                         frozenset(("param", i) for i in range(16)
                                   if mask >> i & 1))
-                for ref, cat, sev, mask, pc in by_pc.values()]
+                for ref, cat, sev, mask, pc in merged.values()]
         self._scan_unreachable(reachable)
         self._resolve_hit_origins()
 
@@ -547,7 +636,7 @@ class Analyzer:
                     ref = dex.methods[idx]
                     sink = _sink_of(ref)
                     if sink:
-                        found[(ref.key(), pc)] = SinkHit(
+                        found[ref.key()] = SinkHit(
                             m.ref, ref, sink[0], sink[1])
             if found:
                 self.hits[key] = list(found.values())
@@ -678,9 +767,14 @@ class Analyzer:
                     parent[nxt] = key
                     depth[nxt] = d + 1
                     queue.append((nxt, d + 1))
+        # full reachability for honest unreachable labelling
+        full = self._reachable()
         paths, unreachable = [], []
+        self.deep_hits = 0
         for key, hits in self.hits.items():
             for hit in hits:
+                if key in full and key not in parent:
+                    self.deep_hits += 1
                 if key in parent:
                     steps = []
                     cur = key
@@ -713,24 +807,49 @@ def load_target(path):
     dexes = []
     exported = []
     if p.is_dir():
-        files = sorted(p.glob("classes*.dex")) or sorted(p.glob("*.dex"))
+        files = sorted(p.glob("classes*.dex"),
+                       key=lambda f: (len(f.name), f.name)) \
+            or sorted(p.glob("*.dex"))
         for f in files:
             try:
+                if f.stat().st_size > 256 * 1024 * 1024:
+                    warnings.append(f"{f.name}: too big, skipped")
+                    continue
                 dexes.append(parse_dex(f.read_bytes(), f.name))
-            except DexError as e:
+            except (DexError, OSError) as e:
                 warnings.append(f"{f.name}: {e}")
         return dexes, exported, warnings
     data = p.read_bytes()
     if data[:4] == b"dex\n":
+        if len(data) > 256 * 1024 * 1024:
+            raise DexError("dex too big")
         return [parse_dex(data, p.name)], exported, warnings
-    with zipfile.ZipFile(p) as zf:
+    try:
+        zf = zipfile.ZipFile(p)
+    except zipfile.BadZipFile:
+        raise DexError("not an apk, dex, or directory of dex")
+    with zf:
         names = zf.namelist()
+        seen = set()
+        dupes = sorted({n for n in names
+                        if n in seen or seen.add(n)})
+        for n in dupes:
+            if n.endswith(".dex") or n == "AndroidManifest.xml":
+                warnings.append(f"duplicate zip entry {n}, "
+                                "only one copy read")
         dex_names = sorted(
-            (n for n in names
-             if re.fullmatch(r"classes\d*\.dex", n)),
+            {n for n in names
+             if re.fullmatch(r"classes\d*\.dex", n)},
             key=lambda n: (len(n), n))
+        nested = [n for n in names if n.endswith(".dex")
+                  and n not in dex_names]
+        if nested:
+            warnings.append(
+                f"{len(nested)} dex not at apk root "
+                f"({nested[0]}...), not analyzed, "
+                "packed/dynamic code hides there")
         if not dex_names:
-            dex_names = [n for n in names if n.endswith(".dex")]
+            dex_names = sorted(set(nested))
         total = 0
         for n in dex_names:
             info = zf.getinfo(n)
@@ -741,12 +860,17 @@ def load_target(path):
                 continue
             try:
                 dexes.append(parse_dex(zf.read(n), n))
-            except DexError as e:
+            except (DexError, zipfile.BadZipFile, RuntimeError,
+                    NotImplementedError) as e:
                 warnings.append(f"{n}: {e}")
         if "AndroidManifest.xml" in names:
             try:
-                exported = parse_manifest_exported(
-                    zf.read("AndroidManifest.xml"))
+                if zf.getinfo("AndroidManifest.xml").file_size \
+                        > 16 * 1024 * 1024:
+                    warnings.append("manifest: too big, skipped")
+                else:
+                    exported = parse_manifest_exported(
+                        zf.read("AndroidManifest.xml"))
             except Exception as e:  # manifest is a bonus, not fatal
                 warnings.append(f"manifest: {e}")
     return dexes, exported, warnings
@@ -755,7 +879,9 @@ def load_target(path):
 def analyze(path, max_depth=12) -> Report:
     dexes, exported, warnings = load_target(path)
     if not dexes:
-        raise DexError("no readable dex in there")
+        why = "; ".join(warnings)
+        raise DexError("no readable dex in there"
+                       + (f" ({why})" if why else ""))
     an = Analyzer(dexes, exported)
     an.run_taint()
     entries, paths, unreachable = an.paths(max_depth=max_depth)
@@ -767,6 +893,7 @@ def analyze(path, max_depth=12) -> Report:
     report.entries = [m.ref for m, _k in entries]
     report.paths = paths
     report.unreachable_sinks = unreachable
+    report.deep_hits = getattr(an, "deep_hits", 0)
     report.reflection_calls = an.reflection_calls
     report.capped_dispatch = an.capped_dispatch
     report.exported = sorted(
@@ -796,6 +923,8 @@ def parse_manifest_exported(blob: bytes):
             tag, attrs = _start_element(chunk, strings)
             if tag == "manifest":
                 package = attrs.get("package", "")
+                if not isinstance(package, str):
+                    package = ""
             if tag in ("activity", "activity-alias", "service",
                        "receiver", "provider"):
                 name = attrs.get("name", "")
@@ -803,17 +932,24 @@ def parse_manifest_exported(blob: bytes):
                     name = attrs.get("targetActivity", name)
                 flag = attrs.get("exported")
                 stack.append([tag, name, flag, False])
-            elif tag == "intent-filter" and stack:
-                stack[-1][3] = True
+            elif tag == "intent-filter":
+                stack.append([tag, "", None, False])
             else:
                 stack.append([tag, "", None, False])
         elif chunk_type == 0x0103:                  # end element
             if stack:
                 tag, name, flag, has_filter = stack.pop()
+                if tag == "intent-filter" and stack:
+                    stack[-1][3] = True
                 if tag in ("activity", "activity-alias", "service",
-                           "receiver", "provider") and name:
+                           "receiver", "provider") \
+                        and isinstance(name, str) and name:
+                    if isinstance(flag, str):
+                        flag = flag.lower() == "true"
+                    # providers don't default-export via filter
                     is_exported = flag is True or \
-                        (flag is None and has_filter)
+                        (flag is None and has_filter
+                         and tag != "provider")
                     if is_exported:
                         full = name
                         if full.startswith("."):
@@ -833,7 +969,10 @@ def _string_pool(chunk):
         struct.unpack_from("<IIIII", chunk, 8)
     utf8 = bool(flags & 0x100)
     out = []
-    for i in range(min(count, 200_000)):
+    for i in range(min(count, 50_000)):
+        if 28 + 4 * i + 4 > len(chunk):
+            out.append("")
+            continue
         (rel,) = struct.unpack_from("<I", chunk, 28 + 4 * i)
         pos = strings_start + rel
         if pos >= len(chunk):
@@ -856,6 +995,9 @@ def _string_pool(chunk):
             (length,) = struct.unpack_from("<H", chunk, pos)
             pos += 2
             if length & 0x8000:
+                if pos + 2 > len(chunk):
+                    out.append("")
+                    continue
                 (lo,) = struct.unpack_from("<H", chunk, pos)
                 length = ((length & 0x7FFF) << 16) | lo
                 pos += 2

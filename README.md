@@ -42,15 +42,27 @@ sinkpath app.apk
 sinkpath classes.dex --tainted-only
 sinkpath app.apk --json
 sinkpath app.apk --mermaid
-sinkpath app.apk --fail-on high   # exit 2, for ci
+sinkpath app.apk --fail-on high   # exit 2 if tainted, for ci
+sinkpath app.apk --html report.html   # one file, filter in browser
+sinkpath mcp                      # mcp server for your agent
 ```
+
+agent bit: `sinkpath mcp` is a stdio mcp server, tools are
+analyze_apk and tainted_paths. point claude code / codex at it
+and ask "which exported activity can reach exec with intent
+data". no node, no jadx, no jdk. rea is great for native and
+electron stuff, but for apk it wants jadx + jdk installed and
+it hands your agent decompiled methods to read. this hands
+back the path itself, source to sink, already walked. narrower
+tool, that part is the point.
 
 also takes a directory of dex. multi-dex apk fine, first dex
 wins on duplicate classes like ART.
 
 real numbers, my machine: a 53mb apk, 6 dex, 265k methods took
-about 24s and found 39 tainted paths. a 47k-method single dex
-one about 4s. pure python, it is what it is.
+about 33s and found 119 tainted paths (that number went up
+after i fixed the opcode length table, switch/filled-new-array
+were desyncing decode, oops). pure python, it is what it is.
 
 blind spots, said out loud in the output: reflection and
 invoke-custom call sites are counted, paths through them are
@@ -59,6 +71,6 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 25 tests,
+tests: `python3 -m unittest discover -s tests` — 29 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.

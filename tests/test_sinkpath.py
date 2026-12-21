@@ -242,10 +242,6 @@ class MultiDexTest(unittest.TestCase):
         self.assertTrue(report.warnings)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FlowTest(unittest.TestCase):
     """field stash, return summary, subclass override"""
 
@@ -358,3 +354,54 @@ class FlowTest(unittest.TestCase):
                 parse_dex(bytes(mutated))
             except DexError:
                 pass
+
+
+class PolishTest(unittest.TestCase):
+    def test_opcode_lengths_switch_and_filled(self):
+        insns = [0x0124, 0, 0, 0x012A, 0, 0, 0x00FA, 0, 0,
+                 0x00FE, 0, 0, 0, 0x000E]
+        got = [(i.pc, i.op) for i in decode(insns)]
+        self.assertEqual(got, [(0, 0x24), (3, 0x2A), (6, 0xFA),
+                               (9, 0xFE), (13, 0x0E)])
+
+    def test_corrupt_apk_is_clean_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "x.apk"
+            bad.write_text("hello")
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(main([str(bad)]), 1)
+
+    def test_html_and_mcp(self):
+        from sinkpath.cli import render_html
+        from sinkpath.mcp import handle
+        with tempfile.TemporaryDirectory() as td:
+            apk = write_apk(td, [make_dex()])
+            report = analyze(str(apk))
+            page = render_html(report)
+            self.assertIn("TAINTED", page)
+            self.assertIn("blind spots", page)
+            reply = handle({"jsonrpc": "2.0", "id": 1,
+                            "method": "tools/list"})
+            names = [t["name"] for t in reply["result"]["tools"]]
+            self.assertIn("analyze_apk", names)
+            reply = handle({"jsonrpc": "2.0", "id": 2,
+                            "method": "tools/call",
+                            "params": {"name": "tainted_paths",
+                                       "arguments": {
+                                           "path": str(apk)}}})
+            self.assertFalse(reply["result"]["isError"])
+            data = json.loads(
+                reply["result"]["content"][0]["text"])
+            self.assertTrue(data["paths"])
+            self.assertTrue(all(p["hit"]["tainted"]
+                                for p in data["paths"]))
+
+    def test_mermaid_escapes_names(self):
+        with tempfile.TemporaryDirectory() as td:
+            apk = write_apk(td, [make_dex()])
+            out = render_mermaid(analyze(str(apk)))
+            self.assertNotIn("<init>", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -311,9 +311,6 @@ def _read_code(blob, method, off):
 
 # instruction lengths in 16-bit units, by opcode. the boring table
 # every dex tool has. payload pseudo-ops handled in decode().
-_LENGTHS = [1] * 256
-for _op in range(0x02, 0x100):
-    pass
 _LENGTHS = (
     [1, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 1, 1, 1, 1, 1] +   # 00-0f
     [1, 1, 1, 2, 3, 2, 2, 3, 5, 2, 2, 3, 2, 1, 1, 2] +   # 10-1f
@@ -330,7 +327,7 @@ _LENGTHS = (
     [1] * 16 +                                            # c0-cf
     [2] * 16 +                                            # d0-df
     [2, 2, 2] + [1] * 13 +                                # e0-ef
-    [1] * 10 + [4, 4, 3, 3, 2, 2]                         # f0-ff
+    [1] * 10 + [3, 3, 2, 2, 4, 4]                         # f0-ff
 )
 assert len(_LENGTHS) == 256
 
@@ -382,7 +379,8 @@ def decode(insns):
 
 
 INVOKE_OPS = {0x6E, 0x6F, 0x70, 0x71, 0x72,
-              0x74, 0x75, 0x76, 0x77, 0x78}
+              0x74, 0x75, 0x76, 0x77, 0x78,
+              0xFE, 0xFF}   # invoke-polymorphic[/range]
 INVOKE_STATIC = {0x71, 0x77}
 
 
