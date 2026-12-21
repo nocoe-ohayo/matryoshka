@@ -83,6 +83,21 @@ class DefinedMethod:
         return parse_proto(self.ref.proto)[1]
 
 
+@dataclass(frozen=True, slots=True)
+class DefinedField:
+    owner: str          # descriptor of the defining class
+    name: str
+    type: str           # type descriptor
+    access: int
+
+    @property
+    def ref(self):
+        return FieldRef(self.owner, self.name, self.type)
+
+    def key(self):
+        return (self.owner, self.name, self.type)
+
+
 @dataclass
 class DexFile:
     name: str
@@ -94,6 +109,50 @@ class DexFile:
     supers: dict = field(default_factory=dict)    # desc -> desc
     interfaces: dict = field(default_factory=dict)
     defined: list = field(default_factory=list)   # DefinedMethod
+    classes: dict = field(default_factory=dict)   # desc -> access flags
+    defined_fields: list = field(default_factory=list)  # DefinedField
+    # kept so strings can be decoded on demand later (browse wants
+    # all of them, taint only wants the ones tables point at).
+    # yes this pins the whole dex in memory, it was already mostly
+    # there as insns tuples. repr off or printing a dex explodes.
+    _blob: bytes = field(default=b"", repr=False, compare=False)
+    _string_offsets: tuple = field(default=(), repr=False,
+                                    compare=False)
+
+    def string_at(self, idx):
+        """decode string_id idx, caching into self.strings.
+
+        the cache is the point and also the cost: walking every
+        string of a big dex keeps every decoded str around after.
+        callers that only need a few should ask for a few."""
+        if not 0 <= idx < len(self._string_offsets):
+            raise DexError("string index out of range")
+        if idx < len(self.strings) and self.strings[idx] is not None:
+            return self.strings[idx]
+        blob = self._blob
+        off = self._string_offsets[idx]
+        if off >= len(blob):
+            raise DexError("string offset out of bounds")
+        _len, pos = _uleb(blob, off)
+        end = blob.find(b"\x00", pos, pos + MAX_STRING_SCAN)
+        # no NUL in scan window = corrupt or absurdly long, hand
+        # back "" like we always have instead of a 64k surprise
+        text = "" if end == -1 else blob[pos:end].decode(
+            "utf-8", errors="replace")
+        if idx < len(self.strings):
+            self.strings[idx] = text
+        return text
+
+    def all_strings(self, limit=None):
+        """every string in the table, in string_id order.
+
+        limit caps how many get decoded (and cached), because
+        "all" on a hostile dex is 2M strings. no limit = you
+        asked for it."""
+        n = len(self._string_offsets)
+        if limit is not None:
+            n = min(n, max(0, limit))
+        return [self.string_at(i) for i in range(n)]
 
 
 @lru_cache(maxsize=None)
@@ -160,7 +219,8 @@ def parse_dex(blob: bytes, name: str = "classes.dex") -> DexFile:
         raise DexError("big-endian dex, not handling that")
     if file_size > len(blob) or file_size < 112:
         raise DexError("truncated dex")
-    blob = blob[:file_size]
+    if file_size < len(blob):
+        blob = blob[:file_size]
     for what, size, cap in (("string", s_size, MAX_STRING_IDS),
                             ("type", t_size, MAX_TYPE_IDS),
                             ("proto", p_size, MAX_PROTO_IDS),
@@ -177,34 +237,15 @@ def parse_dex(blob: bytes, name: str = "classes.dex") -> DexFile:
     c_off = _section(blob, c_size, c_off, 32, "class_defs")
 
     dex = DexFile(name=name)
-    offsets = struct.unpack_from(f"<{s_size}I", blob, s_off) if s_size else ()
-    cache = {}
-
-    def string_at(idx):
-        if idx >= len(offsets):
-            raise DexError("string index out of range")
-        off = offsets[idx]
-        if off in cache:
-            return cache[off]
-        if off >= len(blob):
-            raise DexError("string offset out of bounds")
-        _len, pos = _uleb(blob, off)
-        end = blob.find(b"\x00", pos, pos + MAX_STRING_SCAN)
-        text = "" if end == -1 else blob[pos:end].decode(
-            "utf-8", errors="replace")
-        cache[off] = text
-        return text
+    dex._blob = blob
+    dex._string_offsets = struct.unpack_from(
+        f"<{s_size}I", blob, s_off) if s_size else ()
 
     # only decode strings the tables point at, a real dex has 100k
-    # of them and we need maybe a tenth
+    # of them and we need maybe a tenth. the rest stay None until
+    # somebody calls string_at/all_strings (browse does).
     dex.strings = [None] * s_size
-
-    def s(idx):
-        if idx >= len(dex.strings):
-            raise DexError("string index out of range")
-        if dex.strings[idx] is None:
-            dex.strings[idx] = string_at(idx)
-        return dex.strings[idx]
+    s = dex.string_at
 
     for i in range(t_size):
         (didx,) = struct.unpack_from("<I", blob, t_off + 4 * i)
@@ -252,6 +293,7 @@ def parse_dex(blob: bytes, name: str = "classes.dex") -> DexFile:
          class_data_off, _static) = struct.unpack_from(
             "<IIIIIIII", blob, c_off + 32 * i)
         cls = type_at(class_idx)
+        dex.classes[cls] = access
         if super_idx != NO_INDEX:
             dex.supers[cls] = type_at(super_idx)
         if ifaces_off:
@@ -265,11 +307,11 @@ def parse_dex(blob: bytes, name: str = "classes.dex") -> DexFile:
                     "<H", blob, ifaces_off + 4 + 2 * j)[0])
                 for j in range(count)]
         if class_data_off:
-            _read_class_data(blob, dex, class_data_off)
+            _read_class_data(blob, dex, class_data_off, cls)
     return dex
 
 
-def _read_class_data(blob, dex, off):
+def _read_class_data(blob, dex, off, owner):
     pos = off
     static_fields, pos = _uleb(blob, pos)
     instance_fields, pos = _uleb(blob, pos)
@@ -279,9 +321,23 @@ def _read_class_data(blob, dex, off):
         raise DexError("too many fields in class_data")
     if direct_methods + virtual_methods > 100_000:
         raise DexError("too many methods in class_data")
-    for _ in range(static_fields + instance_fields):
-        _diff, pos = _uleb(blob, pos)
-        _access, pos = _uleb(blob, pos)
+    # field indices are delta-encoded per group, static and
+    # instance each restart from zero. easy to get wrong, the
+    # old code just skipped these so nobody noticed.
+    for count in (static_fields, instance_fields):
+        idx = 0
+        for _ in range(count):
+            diff, pos = _uleb(blob, pos)
+            access, pos = _uleb(blob, pos)
+            idx += diff
+            if idx >= len(dex.fields):
+                raise DexError("defined field index out of range")
+            if len(dex.defined_fields) >= MAX_DEFINED:
+                raise DexError("too many defined fields")
+            ref = dex.fields[idx]
+            dex.defined_fields.append(DefinedField(
+                owner=owner, name=ref.name, type=ref.type,
+                access=access))
     for count in (direct_methods, virtual_methods):
         idx = 0
         for _ in range(count):
@@ -321,7 +377,9 @@ _LENGTHS = (
     [1, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 1, 1, 1, 1, 1] +   # 00-0f
     [1, 1, 1, 2, 3, 2, 2, 3, 5, 2, 2, 3, 2, 1, 1, 2] +   # 10-1f
     [2, 1, 2, 2, 3, 3, 3, 1, 1, 2, 3, 3, 3, 2, 2, 2] +   # 20-2f
-    [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1] +   # 30-3f
+    [2] * 14 + [1, 1] +                                   # 30-3f
+    # (0x3d if-lez is 2 units like the other if-*z, it was 1
+    # here for a while and desynced everything after it)
     [1, 1, 1, 1] + [2] * 12 +                             # 40-4f
     [2] * 16 +                                            # 50-5f
     [2] * 14 + [3, 3] +                                   # 60-6f

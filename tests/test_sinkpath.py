@@ -403,5 +403,82 @@ class PolishTest(unittest.TestCase):
             self.assertNotIn("<init>", out)
 
 
+class BrowseTest(unittest.TestCase):
+    def browser(self, td):
+        from sinkpath.browse import Browser
+        return Browser(str(write_apk(td, [make_dex()])))
+
+    def test_classes_methods_strings_search(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.browser(td)
+            names = [c["name"] for c in b.classes()]
+            self.assertIn("com.x.Main", names)
+            self.assertEqual([c["name"] for c in b.classes("helper")],
+                             ["com.x.Helper"])
+            run = b.methods("run")
+            self.assertEqual(run[0]["class"], "com.x.Helper")
+            hits = b.strings("example.com", with_xrefs=True)
+            self.assertTrue(hits and hits[0]["xrefs"])
+            found = b.search("helper")
+            self.assertTrue(found["classes"] and found["methods"])
+
+    def test_show_xrefs_class_info(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.browser(td)
+            shown = b.show("com.x.Helper.run")
+            self.assertIn("exec", shown["pseudocode"])
+            self.assertIn("not jadx", shown["pseudocode"])
+            self.assertTrue(any("onCreate" in c
+                                for c in shown["callers"]))
+            xr = b.xrefs("string:cmd")
+            self.assertTrue(xr["xrefs"])
+            info = b.class_info("com.x.Main")
+            self.assertEqual(info["super"], "android.app.Activity")
+            with self.assertRaises(DexError):
+                b.show("com.x.Nope.nah")
+            with self.assertRaises(DexError):
+                b.classes("[bad", regex=True)
+
+    def test_cli_subcommands_and_mcp_tools(self):
+        from sinkpath.mcp import handle
+        with tempfile.TemporaryDirectory() as td:
+            apk = str(write_apk(td, [make_dex()]))
+            for argv in (["classes", apk], ["methods", apk, "run"],
+                         ["strings", apk, "cmd", "--xrefs"],
+                         ["search", apk, "helper"],
+                         ["class", apk, "com.x.Main"],
+                         ["show", apk, "com.x.Helper.run"],
+                         ["xrefs", apk, "com.x.Helper.run"],
+                         ["classes", apk, "--json"]):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main(argv), 0, argv)
+                self.assertTrue(out.getvalue().strip(), argv)
+            reply = handle({"jsonrpc": "2.0", "id": 1,
+                            "method": "tools/list"})
+            names = [t["name"] for t in reply["result"]["tools"]]
+            self.assertEqual(len(names), 9)
+            for tool, args in (
+                    ("list_classes", {"path": apk}),
+                    ("search_strings", {"path": apk,
+                                        "pattern": "cmd"}),
+                    ("show_method", {"path": apk,
+                                     "query": "com.x.Helper.run"}),
+                    ("xrefs", {"path": apk, "query": "string:cmd"})):
+                reply = handle({"jsonrpc": "2.0", "id": 2,
+                                "method": "tools/call",
+                                "params": {"name": tool,
+                                           "arguments": args}})
+                self.assertFalse(reply["result"]["isError"], tool)
+
+    def test_skill_ships(self):
+        root = Path(__file__).parent.parent
+        skill = (root / "skills/sinkpath/SKILL.md").read_text()
+        self.assertIn("name: sinkpath", skill)
+        self.assertIn("sinkpath mcp", skill)
+        plugin = json.loads(
+            (root / ".claude-plugin/plugin.json").read_text())
+        self.assertEqual(plugin["name"], "sinkpath")
+
+
 if __name__ == "__main__":
     unittest.main()

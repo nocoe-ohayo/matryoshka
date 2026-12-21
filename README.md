@@ -44,25 +44,82 @@ sinkpath app.apk --json
 sinkpath app.apk --mermaid
 sinkpath app.apk --fail-on high   # exit 2 if tainted, for ci
 sinkpath app.apk --html report.html   # one file, filter in browser
-sinkpath mcp                      # mcp server for your agent
 ```
 
-agent bit: `sinkpath mcp` is a stdio mcp server, tools are
-analyze_apk and tainted_paths. point claude code / codex at it
-and ask "which exported activity can reach exec with intent
-data". no node, no jadx, no jdk. rea is great for native and
-electron stuff, but for apk it wants jadx + jdk installed and
-it hands your agent decompiled methods to read. this hands
-back the path itself, source to sink, already walked. narrower
-tool, that part is the point.
+## browsing, because paths make you want to look
+
+```
+sinkpath classes app.apk [pattern]    # classes, super, exported
+sinkpath methods app.apk [pattern]
+sinkpath strings app.apk https:// --xrefs   # who uses this string
+sinkpath search app.apk webview       # classes+methods+strings
+sinkpath class app.apk com.x.Main     # fields + methods
+sinkpath show app.apk com.x.Helper.run
+sinkpath xrefs app.apk com.x.Helper.run
+sinkpath xrefs app.apk string:cmd
+```
+
+show prints pseudocode. bytecode with nicer names, registers,
+this/p0 labelled, switch cases resolved, invoke + move-result
+merged into an assignment. it is not jadx output and it says so
+on the first line. enough to confirm the extra really flows
+into exec, then you open exactly that method in jadx if you
+want readable java. `--json` on all of these, `--limit`,
+`--regex`.
+
+## agent bit: skill + mcp
+
+there is a skill in `skills/sinkpath/SKILL.md`, so your agent
+knows the loop (tainted paths first, show the holder, xrefs,
+say the blind spots out loud) instead of dumping the whole apk
+into context.
+
+```
+/plugin marketplace add nocoe-ohayo/sinkpath
+```
+
+or copy `skills/sinkpath/` into wherever your agent keeps
+skills. claude code, codex, cursor, whatever reads SKILL.md.
+
+mcp server too:
+
+```
+sinkpath mcp
+claude mcp add sinkpath -- sinkpath mcp
+```
+
+```json
+{ "mcpServers": { "sinkpath": { "command": "sinkpath", "args": ["mcp"] } } }
+```
+
+9 tools: analyze_apk, tainted_paths, list_classes,
+list_methods, search_strings, search, class_info, show_method,
+xrefs. parsed apk is cached between calls, follow-ups are fast.
+
+## vs rea, honestly
+
+rea is an orchestration layer over other people's engines:
+ghidra/ida for native, jadx + jdk for apk, node to run it,
+170+ tools across every format. if you reverse electron apps
+and firmware, use rea, this does none of that.
+
+for an apk though: rea hands your agent decompiled methods to
+read and the agent walks backwards itself. sinkpath is one
+python package, zero deps, and hands back the path already
+walked, source to sink, plus the browsing (classes/strings/
+xrefs/pseudocode) to check it, plus a skill that teaches the
+loop. narrower. that part is still the point, it just isn't
+only paths anymore.
 
 also takes a directory of dex. multi-dex apk fine, first dex
 wins on duplicate classes like ART.
 
-real numbers, my machine: a 53mb apk, 6 dex, 265k methods took
-about 33s and found 119 tainted paths (that number went up
-after i fixed the opcode length table, switch/filled-new-array
-were desyncing decode, oops). pure python, it is what it is.
+real numbers, my machine: a 55mb apk, 6 dex, 265k methods,
+about 40s for the full taint run, 105 tainted paths. (was 119
+before i fixed if-lez having the wrong length in the opcode
+table, desync was inventing paths. oops.) browsing the same
+apk: open ~16s, then search/strings/show are all under half a
+second. pure python, it is what it is.
 
 blind spots, said out loud in the output: reflection and
 invoke-custom call sites are counted, paths through them are
@@ -71,6 +128,6 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 29 tests,
+tests: `python3 -m unittest discover -s tests` — 33 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
