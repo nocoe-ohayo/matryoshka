@@ -1,5 +1,7 @@
 # matryoshka
 
+English | [简体中文](README.zh-CN.md)
+
 like the doll. apk inside aab inside xapk, dex inside apk, .so inside that, strings inside everything. open one layer, there is another. so, matryoshka.
 
 jadx is fine. but after decompile i still grep exec, then walk

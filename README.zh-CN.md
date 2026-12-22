@@ -1,0 +1,189 @@
+# matryoshka
+
+[English](README.md) | 简体中文
+
+就那个套娃。apk 套在 aab 里，aab 套在 xapk 里，dex 在 apk 里，
+.so 又在里面，字符串到处都是。打开一层，还有一层。所以叫 matryoshka。
+
+jadx 没问题。但反编译完我还是得 grep exec，然后手工往回走：
+谁调用这个，谁调用那个，导出的 activity 到底够不够得着，
+intent extra 是真流进去了还是个常量。走路本身就是全部工作。
+所以我把走路做成了工具。
+
+```
+$ matryoshka app.apk
+app.apk
+1 dex, 3 classes, 3 methods, 1 entries
+
+[critical] TAINTED command exec: java.lang.Runtime.exec
+  entry (lifecycle): com.x.Main.onCreate
+    -> com.x.Helper.run
+  data from: android.content.Intent.getStringExtra
+
+[high] reachable webview load: android.webkit.WebView.loadUrl
+  entry (lifecycle): com.x.Main.onCreate
+
+dangerous calls no entry reaches (1, probably library/dead):
+  [critical] java.lang.Runtime.exec in com.x.Dead.never
+```
+
+TAINTED 的意思是数据从源头（intent extra、bundle、uri、prefs、
+edittext……）真流到了危险调用，寄存器、辅助方法、返回值、字段
+都追了。reachable 是入口够得着但数据看着是常量/本地的。
+两个列表都是「按这个顺序去读这些方法」，不是证据。
+
+原理，短版：dex 我自己解析（id 表、class_data、code_items，
+没 jadx、没 java、零依赖），调用图带虚分发到子类重写，
+入口是生命周期方法，manifest 说 exported 的组件优先。
+然后污点分析用方法摘要迭代到不动点，
+`helper(getStringExtra(...))` 藏不住。
+
+```
+pip install matryoshka-re
+matryoshka app.apk
+matryoshka classes.dex --tainted-only
+matryoshka app.apk --json
+matryoshka app.apk --mermaid
+matryoshka app.apk --fail-on high   # 有污点就 exit 2，给 ci 用
+matryoshka app.apk --html report.html   # 单文件，浏览器里筛
+```
+
+## 浏览，因为路径看完就想翻
+
+```
+matryoshka classes app.apk [pattern]    # 类、父类、是否导出
+matryoshka methods app.apk [pattern]
+matryoshka strings app.apk https:// --xrefs   # 谁在用这个字符串
+matryoshka search app.apk webview       # 类+方法+字符串一起搜
+matryoshka class app.apk com.x.Main     # 字段 + 方法
+matryoshka show app.apk com.x.Helper.run
+matryoshka xrefs app.apk com.x.Helper.run
+matryoshka xrefs app.apk string:cmd
+```
+
+show 打的是伪代码。字节码换了好读的名字，寄存器、this/p0
+标好了，switch 分支解开了，invoke + move-result 合成赋值。
+它不是 jadx 输出，第一行就写了。够确认 extra 真流进 exec，
+然后你再去 jadx 里只打开那一个方法看可读 java。
+这些都有 `--json`、`--limit`、`--regex`。
+
+## agent 那部分：skill + mcp
+
+`skills/matryoshka/SKILL.md` 里有个 skill，让你的 agent 知道
+流程（先看污点路径、show 持有者、xrefs、把盲点说出声），
+而不是把整个 apk 塞进上下文。
+
+```
+/plugin marketplace add nocoe-ohayo/matryoshka
+```
+
+或者把 `skills/matryoshka/` 拷到你 agent 放 skill 的地方。
+claude code、codex、cursor，读 SKILL.md 的都行。
+
+也有 mcp server：
+
+```
+matryoshka mcp
+claude mcp add matryoshka -- matryoshka mcp
+```
+
+```json
+{ "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
+```
+
+22 个工具：analyze_apk、tainted_paths、list_classes、
+list_methods、search_strings、search、class_info、show_method、
+xrefs、target_info、manifest_info、resources、list_native_libs、
+analyze_native、native_strings、endpoints、analyze_binary、
+analyze_ipa、analyze_pcap、analyze_js、disassemble、
+analyze_pcap_deep。解析好的 apk 在调用之间缓存，后续很快。
+
+也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
+
+真数字，我机器上：55mb 的 apk，6 个 dex，26.5 万方法，
+105 条污点路径，完整跑大概 15 秒（以前 40 秒，profile 完
+砍了热循环；前后都是同样的 105 条）。浏览同一个 apk：
+打开之后 search/strings/show 都在半秒内。纯 python，就这样。
+
+盲点，输出里明说：反射和 invoke-custom 调用点会计数，
+穿过它们的路径看不见。分发到超过 24 个实现（iterator
+那种）当未知处理，不猜。native 代码当然不分析。
+加固过的 app 会看着很干净，那什么都不说明。
+
+测试：`python3 -m unittest discover -s tests` —— 116 个，
+fixture 是 tests/dexbuild.py 逐字节搭的 dex，
+仓库里没有来历不明的样本 apk。
+
+## 不只是 apk 了
+
+同一套零依赖解析器的思路，我老需要别的格式：
+
+```
+matryoshka info app.aab            # apk/aab/xapk/ipa……这是啥
+matryoshka native app.apk          # .so 列表：架构、导出、jni
+matryoshka native app.apk --pattern https://   # .so 里的字符串
+matryoshka resources app.apk       # resources.arsc 包/类型/条目
+matryoshka binary libfoo.so        # ELF。Mach-O 和 PE 按 magic 认
+matryoshka binary app.exe
+matryoshka ipa app.ipa             # bundle id、mach-o、framework、provisioning
+matryoshka pcap capture.pcap       # 深度：流、tcp 重组、tls、h2、dns 隧道分
+matryoshka pcap capture.pcap --shallow   # 旧的只计数摘要
+matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
+matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 解码器，我写的
+matryoshka disasm /bin/ls --addr 0x6d30
+matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
+matryoshka js bundle.js            # url、endpoint、密钥（打码）、框架
+```
+
+aab 也能当正常路径分析的目标（base/dex + module dex），
+xapk/apks 会打开看 info/native。dex 035-041 和 compact dex
+都认（cdex 会明说，不装）。html 报告能筛/排序/分组，
+有复制路径按钮、深浅色、打印 css，还是单文件。
+
+native 反汇编是真的了：arm64 和 x86-64 解码器从零写的，
+调用目标带 plt/符号名，未知编码出 .inst/db 不崩。
+拿 97.3 万条指令的 .text 跟 llvm-objdump 对过：
+未知 0.021%。它是解码器，不是反编译器，没 lifting。
+
+`--cfg` 把你要的窗口切成基本块：leader 是分支/调用目标和
+分支或 ret 后面紧跟的那条，边标 fallthrough / branch / call，
+上面有块/边/最大块计数。call 不结束块，它会返回，
+所以块只是多一条 call 边。这是线性扫描的 cfg，不是控制流
+恢复：间接分支（br x2、jmp rax、call [rip+...]）没目标，
+窗口外的代码是条通向虚无的边，无条件分支后面的死字节
+照样成块，跳转表不解。够在打开更重的东西之前先看清
+循环在哪、一个函数有多爱分支。mcp 的 disassemble 也吃 cfg=true。
+
+pcap 也深了：流、带重传/缺口记账的 tcp 重组、tls 握手
+（sni/alpn/ja3、证书 cn/san/过期）、http/1、带 hpack 解码的
+http/2 帧（huffman 包括）、dns 应答和逐域名隧道分、
+明文凭据/旧 tls/过期证书/端口扫描的 findings。加密载荷
+还是加密的，这当然。js 还是 bundle 分诊，不是反混淆器。
+
+## 和 rea 比，因为老有人问
+
+rea 是大的那个。它给你的 agent 驱动真反编译器（hopper /
+ghidra / ida），覆盖 native / electron / .net / android /
+固件，mac 和 linux 上跑，要 node。想要可读伪代码和完整
+调查，用它。它擅长那个。
+
+matryoshka 是另一头。零依赖，纯 python，我自己的解析器和
+解码器，有 python 的地方就能跑，后面不用搭任何东西。
+它不反编译。它做的是第一遍：入口 -> 危险 api 路径且数据
+真追了、native 反汇编、pcap 深挖，几秒钟，让你知道什么
+值得在真反编译器里打开。活儿不一样，不是缩小版 rea。
+
+边界，直说：反汇编器是解码器，不是反编译器。cfg 是对
+你要的窗口做线性扫描，不是控制流恢复，也没 lifting。
+未知编码出 .inst/db，不猜。pcap 深度不是 wireshark：
+不解密，tcp 重组是抓到多少算多少的尽力而为，dns 隧道分
+是启发式，不是证据。污点路径会过近似，docs/benchmark.md
+里有 precision/recall 数字。畸形文件应该变成警告或干净的
+报错，永远不该是 traceback 或卡死：解码器和 pcap 解析器
+拿变异过的真样本 fuzz 过，找到的东西都在 tests 里当回归。
+
+想看它打中东西：examples/vuln-demo 搭一个故意有漏洞的 apk
+（导出 activity -> intent extra -> exec、deep link -> webview）
+然后拿工具跑它。docs/benchmark.md 里有 80 个标注案例上的
+误报数字，precision/recall 和它错在哪，不挑好的说。
+也有 github action（action.yml），想在 ci 里用 --fail-on high 就用。
