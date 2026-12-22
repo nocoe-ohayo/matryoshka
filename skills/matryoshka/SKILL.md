@@ -16,7 +16,7 @@ python3 exists, this runs.
 ## install
 
 ```bash
-pip install git+https://github.com/nocoe-ohayo/matryoshka
+pip install matryoshka-re
 matryoshka app.apk
 ```
 

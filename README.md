@@ -39,7 +39,7 @@ says exported. then a taint pass with method summaries iterated
 to fixpoint, so `helper(getStringExtra(...))` doesn't hide.
 
 ```
-pip install git+https://github.com/nocoe-ohayo/matryoshka
+pip install matryoshka-re
 matryoshka app.apk
 matryoshka classes.dex --tainted-only
 matryoshka app.apk --json
