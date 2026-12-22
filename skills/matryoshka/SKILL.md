@@ -1,6 +1,6 @@
 ---
 name: matryoshka
-description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle/.asar to audit or look inside and no heavy toolchain is installed. CLI + 27-tool MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle/.asar/.jar/.war/.class to audit or look inside and no heavy toolchain is installed. CLI + 28-tool MCP server.
 ---
 
 # matryoshka
@@ -142,6 +142,7 @@ matryoshka unpack firmware.bin    # recursive unpack + embedded carving, hard li
 matryoshka wasm module.wasm        # host imports/exports, names, producers, data urls
 matryoshka asar app.asar           # electron: integrity check, webPreferences, ipc channels
 matryoshka diff old.apk new.apk    # version diff: new perms/exported/tainted paths/hosts, changed methods
+matryoshka jar app.jar             # jar/war/class: nested jars, endpoints, entry->sink taint
 ```
 
 all take --json. aab is a normal analysis target too.
@@ -165,4 +166,10 @@ mcp has matching tools: target_info, manifest_info, resources,
 list_native_libs, analyze_native, native_strings, endpoints,
 analyze_binary, analyze_ipa, analyze_pcap, analyze_js,
 disassemble, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, diff_targets (27 total).
+analyze_asar, analyze_jar, diff_targets (28 total).
+jar: tainted = source data reaches the sink on the operand
+stack (may-analysis); reachable-only and constant-arg are
+different claims, keep them separate. reflection/non-lambda
+invokedynamic counted, array elements share one taint union,
+routes are annotation-name matched, signatures not verified,
+20k-class cap says truncated when hit.

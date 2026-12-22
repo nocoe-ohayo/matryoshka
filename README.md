@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-27 tools: analyze_apk, tainted_paths, list_classes,
+28 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, diff_targets.
+analyze_asar, analyze_jar, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 191 tests,
+tests: `python3 -m unittest discover -s tests` — 205 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -150,6 +150,7 @@ matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
 matryoshka wasm module.wasm        # imports/exports, names, producers, data urls
 matryoshka asar app.asar           # electron: integrity, webpreferences, ipc
 matryoshka diff old.apk new.apk    # what changed between versions
+matryoshka jar app.jar             # jar/war/class: entries, endpoints, taint to exec/sql/deser
 ```
 
 aab works as a target for the normal path analysis too
@@ -231,6 +232,35 @@ then added/removed is mostly noise, the similarity numbers at
 the top say so instead of pretending. aab manifests are
 protobuf, permissions there come from a string scan and are
 labelled heuristic.
+
+jar is apk's older cousin, so it gets the same treatment:
+my own class-file parser (constant pool, annotations,
+bytecode, bootstrap methods), nested jars opened (spring
+boot BOOT-INF/lib, war WEB-INF/lib), manifest main/start
+class, service providers, maven pom.properties dependency
+inventory, duplicate classes that shadow each other,
+module-info, servlet/spring/jax-rs endpoints from
+annotations and web.xml. then the walk: entries (main,
+servlets, web handlers, message listeners, service
+constructors) to dangerous calls -- exec, deserialization,
+script/expression eval, jndi, sql, dynamic class loading,
+weak crypto when the algorithm is a constant -- with taint
+tracked on the operand stack from http request / args / env
+/ file / network through helpers, fields, string builders,
+concat invokedynamic and lambda captures. new
+ProcessBuilder(cmd).start() works, the varargs array and
+the constructor-filled object both carry the taint.
+may-analysis, not proof: reflection and non-lambda
+invokedynamic are counted blind spots, array elements share
+one taint union, virtual dispatch only follows overrides
+inside the archive (cap 24), annotation routes are
+name-matched so code-registered routes are invisible, and
+jar signatures are reported, not verified. caps: 20k
+classes / 128mb of class bytes, past that it says truncated
+instead of pretending. on the jadx 1.5.1 fat jar (62k
+classes, so capped) that is 27 entries, 122 reachable
+dangerous calls, 3 tainted, about 40s. a normal app jar is
+a second or two.
 
 ## vs rea, since people ask
 

@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-27 个工具：analyze_apk、tainted_paths、list_classes、
+28 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar、diff_targets。解析好的 apk 在调用之间缓存，后续很
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 191 个，
+测试：`python3 -m unittest discover -s tests` —— 205 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -139,6 +139,7 @@ matryoshka unpack firmware.bin     # 递归解包 + 嵌入文件雕刻
 matryoshka wasm module.wasm        # imports/exports、名字、producers、data 里的 url
 matryoshka asar app.asar           # electron：integrity、webPreferences、ipc
 matryoshka diff old.apk new.apk    # 两个版本之间变了啥
+matryoshka jar app.jar             # jar/war/class：入口、端点、污点到 exec/sql/反序列化
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -192,6 +193,28 @@ high` 在出现新的污点路径时 exit 2，给 ci 用。混淆过的包
 什么都改名，那时增删大多是噪声，顶上的相似度数字会明说，
 不装。aab 的 manifest 是 protobuf，那边的权限是字符串扫描
 出来的，标了 heuristic。
+
+jar 是 apk 的表哥，待遇一样：class 文件自己解析（常量池、
+注解、字节码、bootstrap methods），嵌套 jar 打开（spring
+boot 的 BOOT-INF/lib、war 的 WEB-INF/lib），manifest 的
+main/start class、service provider、maven pom.properties
+依赖清单、互相 shadow 的重复 class、module-info，
+servlet/spring/jax-rs 端点从注解和 web.xml 读。然后走
+那条路：入口（main、servlet、web handler、消息监听、
+service 构造器）到危险调用——exec、反序列化、脚本/表达式
+求值、jndi、sql、动态类加载、算法是常量时的弱加密——污点
+在操作数栈上追，从 http request / args / env / 文件 /
+网络，经过 helper、字段、StringBuilder、concat 的
+invokedynamic 和 lambda 捕获。new ProcessBuilder(cmd)
+.start() 这种形状能跟住，varargs 数组和构造器填好的对象
+都带污点。may-analysis，不是证明：反射和非 lambda 的
+invokedynamic 是计了数的盲区，数组元素共用一个污点并集，
+虚分发只跟包内 override（上限 24），注解路由是按名字
+匹配的，代码里注册的路由看不见，jar 签名只报告不验签。
+上限 2 万 class / 128mb class 字节，超了就明说截断。
+jadx 1.5.1 的 fat jar 有 6.2 万 class，会截断：27 个入口、
+122 个可达危险调用、3 个 tainted，约 40 秒。普通 app jar
+一两秒。
 
 ## 和 rea 比，因为老有人问
 

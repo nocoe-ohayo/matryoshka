@@ -1112,6 +1112,8 @@ def _file_info(p):
     elif head[:4] == b"\x7fELF" or suffix == ".so":
         info["kind"] = "so"
         info["native"] = [_native_entry(p.name, size, head)]
+    elif head[:4] == b"\xca\xfe\xba\xbe" or suffix == ".class":
+        info["kind"] = "class"
     elif head[:4] == b"dex\n" or p.suffix.lower() == ".dex":
         info["kind"] = "dex"
         info["dex"] = [p.name]
@@ -1174,6 +1176,11 @@ def _zip_info(zf, p, prefix=""):
         kind = "xapk"
     elif suffix == ".apk" or has_root_manifest:
         kind = "apk"
+    elif suffix in (".jar", ".war", ".ear") or (
+            "META-INF/MANIFEST.MF" in name_set
+            and any(n.endswith(".class") for n in names)):
+        kind = suffix[1:] if suffix in (".jar", ".war", ".ear") \
+            else "jar"
     else:
         kind = "zip"
     info["kind"] = kind

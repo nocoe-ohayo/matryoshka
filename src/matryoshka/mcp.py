@@ -314,6 +314,26 @@ TOOLS = [
         "across Electron versions.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_jar",
+        "Java .jar/.war/.ear or bare .class: my own class-file "
+        "parser (constant pool, annotations, bytecode), nested "
+        "jars opened (spring boot BOOT-INF/lib, war WEB-INF/lib), "
+        "manifest Main-Class/Start-Class, signed-jar files, "
+        "service providers, maven pom.properties dependency "
+        "inventory, duplicate/shadowed classes, module-info, "
+        "servlet/spring/jax-rs endpoints from annotations and "
+        "web.xml, and entry -> dangerous API paths (exec, "
+        "deserialization, script/expression eval, jndi, sql, "
+        "dynamic class loading, weak crypto with constant "
+        "algorithm) with operand-stack taint from http request/"
+        "args/env/file/network sources through helpers, fields "
+        "and lambda bodies. May-analysis, not proof: reflection "
+        "and non-lambda invokedynamic are counted blind spots, "
+        "array elements share one taint union, signatures are "
+        "reported "
+        "not verified.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -352,7 +372,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
                  "disassemble", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
-                 "analyze_asar")
+                 "analyze_asar", "analyze_jar")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -816,6 +836,9 @@ def _format_tool(name, path, args):
         return dict(r, strings=(r.get("strings") or [])[:lim],
                     imports=(r.get("imports") or [])[:lim],
                     exports=(r.get("exports") or [])[:lim])
+    if name == "analyze_jar":
+        from .jvm import analyze_jar
+        return analyze_jar(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

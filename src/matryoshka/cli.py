@@ -848,7 +848,7 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar")
+                    "asar", "jar")
 
 
 def _render_diff(data, limit=100):
@@ -1298,6 +1298,82 @@ def _render_asar(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_jar(data, limit=100):
+    c = data.get("counts") or {}
+    lines = [f"{_clean(data.get('name'))}  {_clean(data.get('kind'))} "
+             f"{data.get('size')}b  {c.get('classes')} classes, "
+             f"{c.get('methods')} methods, {c.get('entries')} "
+             f"entries, {c.get('nested_archives')} nested jars"]
+    if data.get("main_class") or data.get("start_class"):
+        lines.append(
+            f"main={_clean(data.get('main_class'))} "
+            f"start={_clean(data.get('start_class'))} "
+            f"signed={data.get('signed')}")
+    if data.get("java_versions"):
+        lines.append("java: " + ", ".join(
+            f"{k} x{v}" for k, v in data["java_versions"].items()))
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    if data.get("error"):
+        lines.append(f"error: {_clean(data['error'])}")
+    for e in (data.get("entries") or [])[:limit]:
+        lines.append(f"entry ({_clean(e['kind'])}): "
+                     f"{_clean(e['method'])}")
+    for e in (data.get("endpoints") or [])[:limit]:
+        lines.append(f"endpoint {_clean(e['method'])} "
+                     f"{_clean(e['path'])} -> "
+                     f"{_clean(e['handler'])} "
+                     f"({_clean(e['via'])})")
+    for row in (data.get("paths") or [])[:limit]:
+        mark = "TAINTED" if row["tainted"] else "reachable"
+        where = f" line {row['line']}" if row.get("line") else ""
+        lines.append("")
+        lines.append(f"[{row['severity']}] {mark} "
+                     f"{row['category']}: {_clean(row['sink'])}"
+                     f"{where}")
+        lines.append(f"  entry ({_clean(row['entry_kind'])}): "
+                     + " -> ".join(_clean(x)
+                                   for x in row["path"]))
+        if row["sources"]:
+            lines.append("  data from: "
+                         + ", ".join(_clean(x)
+                                     for x in row["sources"]))
+        elif row["constant"]:
+            lines.append("  argument looks constant")
+        elif row["from_params"]:
+            lines.append("  data from: caller argument(s) "
+                         + ", ".join(str(i)
+                                     for i in row["from_params"])
+                         + " of the holder, upstream not tainted")
+    if data.get("unreachable_total"):
+        lines.append("")
+        lines.append("dangerous calls no entry reaches "
+                     f"({data['unreachable_total']}, probably "
+                     "library/dead):")
+        for row in (data.get("unreachable_sinks") or [])[:limit]:
+            lines.append(f"  [{row['severity']}] "
+                         f"{_clean(row['sink'])} in "
+                         f"{_clean(row['holder'])}")
+    for d in (data.get("dependencies") or [])[:limit]:
+        lines.append(f"dep {_clean(d.get('group'))}:"
+                     f"{_clean(d.get('artifact'))}:"
+                     f"{_clean(d.get('version'))}")
+    for n in (data.get("nested") or [])[:limit]:
+        lines.append(f"nested {_clean(n['path'])} {n['size']}b")
+    for u in (data.get("urls") or [])[:limit]:
+        lines.append(f"url {_clean(u)}")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append("may-analysis over the operand stack, not "
+                 "proof: reflection/indirect calls are counted "
+                 "in --json blind_spots, array elements share one "
+                 "taint union, annotation routes are name-matched")
+    return "\n".join(lines)
+
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1404,6 +1480,14 @@ def _format_main(cmd, argv):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)
                 return 1
+        elif cmd == "jar":
+            from .jvm import analyze_jar
+            data = analyze_jar(args.target, limit=args.limit)
+            if data.get("error") and not data.get("counts", {}) \
+                    .get("classes"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1432,6 +1516,8 @@ def _format_main(cmd, argv):
             print(_render_wasm(data, args.limit))
         elif cmd == "asar":
             print(_render_asar(data, args.limit))
+        elif cmd == "jar":
+            print(_render_jar(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1475,7 +1561,9 @@ def main(argv=None):
                          (".mjs", "js"), (".so", "binary"),
                          (".dylib", "binary"), (".exe", "binary"),
                          (".dll", "binary"), (".arsc", "resources"),
-                         (".wasm", "wasm"), (".asar", "asar")):
+                         (".wasm", "wasm"), (".asar", "asar"),
+                         (".jar", "jar"), (".war", "jar"),
+                         (".ear", "jar"), (".class", "jar")):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
@@ -1484,7 +1572,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar target; matryoshka diff "
+               "disasm|funcs|unpack|wasm|asar|jar target; matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "
                "the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
