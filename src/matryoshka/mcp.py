@@ -231,6 +231,36 @@ TOOLS = [
         "SNI. Packet payloads are not returned.",
         {"path": _PATH}),
     _tool(
+        "disassemble",
+        "Disassemble native code, arm64 or x86-64, zero deps: "
+        "an apk (pick a .so with lib), a bare .so/elf/mach-o/pe, "
+        "starting at a symbol like JNI_OnLoad, a virtual address, "
+        "or entry. Call targets get symbol/PLT names. This is a "
+        "real decoder, not strings: unknown encodings come back "
+        "as .inst/db instead of crashing.",
+        {"path": _PATH,
+         "symbol": {"type": "string",
+                    "description": "symbol to start at, e.g. JNI_OnLoad"},
+         "addr": {"type": "integer",
+                  "description": "virtual address to start at"},
+         "lib": {"type": "string",
+                 "description": "apk only: .so name substring"},
+         "arch": {"type": "string",
+                  "description": "arm64 or x86_64, raw code only"},
+         "count": {"type": "integer", "default": 64,
+                   "minimum": 1, "maximum": 2000}}),
+    _tool(
+        "analyze_pcap_deep",
+        "Deep pcap/pcapng analysis: bidirectional flows, TCP "
+        "reassembly (out-of-order/retransmits/gaps), TLS "
+        "handshakes with SNI/ALPN/JA3 and certificate "
+        "CN/SAN/expiry, HTTP/1 requests, HTTP/2 frames with "
+        "HPACK header decoding, DNS answers plus per-domain "
+        "tunneling scores, and findings (cleartext credentials "
+        "present, old TLS, expired/self-signed certs, port "
+        "scans). Secret values are never returned.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -245,7 +275,8 @@ _BROWSE_TOOLS = ("list_classes", "list_methods", "search_strings",
 _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "list_native_libs", "analyze_native",
                  "native_strings", "analyze_binary",
-                 "analyze_ipa", "analyze_pcap", "analyze_js")
+                 "analyze_ipa", "analyze_pcap", "analyze_js",
+                 "disassemble", "analyze_pcap_deep")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -677,6 +708,20 @@ def _format_tool(name, path, args):
         return _fmt_call(name, "inspect_ipa", path)
     if name == "analyze_pcap":
         return _fmt_call(name, "parse_pcap", path)
+    if name == "analyze_pcap_deep":
+        from .pcapdeep import analyze_pcap_deep
+        return analyze_pcap_deep(path, max_flows=_limit(args))
+    if name == "disassemble":
+        from .disasm import disassemble_target
+        count = args.get("count", 64)
+        count = max(1, min(int(count), 2000)) \
+            if isinstance(count, int) else 64
+        return disassemble_target(
+            path, symbol=args.get("symbol") or None,
+            addr=args.get("addr") if isinstance(args.get("addr"), int)
+            else None,
+            count=count, arch=args.get("arch") or None,
+            lib=args.get("lib") or None)
     return _fmt_call(name, "analyze_js", path)
 
 

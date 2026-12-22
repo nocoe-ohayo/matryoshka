@@ -1,0 +1,105 @@
+name: matryoshka scan
+description: >-
+  entry to dangerous api paths in an apk/dex, tainted ones
+  first. fails the job when a tainted path at or above the
+  chosen severity shows up.
+author: nocoe
+
+inputs:
+  target:
+    description: apk, dex, or directory of dex to scan
+    required: true
+  fail-on:
+    description: >-
+      lowest tainted severity that fails the job:
+      info, low, medium, high or critical
+    required: false
+    default: high
+  args:
+    description: >-
+      extra matryoshka arguments, space separated, for
+      example --max-depth 20. trusted input only, it is
+      word-split into the command line.
+    required: false
+    default: ""
+
+outputs:
+  tainted-count:
+    description: number of tainted paths found
+    value: ${{ steps.scan.outputs.tainted-count }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: install matryoshka from this action
+      shell: bash
+      run: python -m pip install --quiet "${{ github.action_path }}"
+
+    - name: scan
+      id: scan
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        set +e
+        # shellcheck disable=SC2086
+        matryoshka "$TARGET" --json --fail-on "$FAIL_ON" \
+          $EXTRA_ARGS > matryoshka-report.json
+        code=$?
+        set -e
+        if [ ! -s matryoshka-report.json ]; then
+          echo "matryoshka produced no report (exit $code)" >&2
+          exit "$code"
+        fi
+        python - <<'PY'
+        import json, os
+
+        with open("matryoshka-report.json") as fh:
+            report = json.load(fh)
+        tainted = [p for p in report["paths"] if p["hit"]["tainted"]]
+        lines = [
+            "## matryoshka",
+            "",
+            f"`{report['target']}`: {report['classes']} classes, "
+            f"{report['methods']} methods, "
+            f"{len(tainted)} tainted path(s), "
+            f"{len(report['paths']) - len(tainted)} reachable, "
+            f"{len(report['unreachable_sinks'])} unreachable.",
+            "",
+        ]
+        if tainted:
+            lines += ["| severity | category | entry | sink | data from |",
+                      "|---|---|---|---|---|"]
+            for p in tainted:
+                hit = p["hit"]
+                sources = ", ".join(hit["sources"]) or "-"
+                lines.append(
+                    f"| {hit['severity']} | {hit['category']} "
+                    f"| `{p['entry']}` | `{hit['sink']}` "
+                    f"| {sources} |")
+            lines.append("")
+        if report.get("reflection_calls"):
+            lines.append(
+                f"blind spot: {report['reflection_calls']} "
+                "reflection/invoke-custom call sites, paths "
+                "through those are invisible.")
+            lines.append("")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as fh:
+                fh.write("\n".join(lines) + "\n")
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output:
+            with open(output, "a") as fh:
+                fh.write(f"tainted-count={len(tainted)}\n")
+        print("\n".join(lines))
+        PY
+        # exit 2 from --fail-on means tainted at/above the
+        # floor, that is the job failing on purpose
+        exit "$code"

@@ -847,7 +847,77 @@ def _browse_main(cmd, argv):
 
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
-                    "ipa", "pcap", "js")
+                    "ipa", "pcap", "js", "disasm")
+
+
+def _render_disasm(data):
+    lines = [f"{_clean(data.get('name'))}  {_clean(data.get('arch'))}"]
+    if data.get("symbol"):
+        lines[0] += f"  {_clean(data['symbol'])}"
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for ins in data.get("instructions") or []:
+        if ins.get("symbol"):
+            lines.append(f"{_clean(ins['symbol'])}:")
+        lines.append(f"  {ins['addr']:#x}:  {ins['bytes']:<24} "
+                     f"{_clean(ins['text'])}")
+    return "\n".join(lines)
+
+
+def _render_pcap_deep(data, limit=100):
+    lines = [f"{_clean(data.get('name'))}: {data.get('packets')} packets, "
+             f"{data.get('bytes')} bytes, "
+             f"{data.get('flows_total')} flows"]
+    protos = data.get("protocols") or {}
+    if protos:
+        lines.append("protocols: " + ", ".join(
+            f"{k}={v}" for k, v in list(protos.items())[:12]))
+    for f in (data.get("flows") or [])[:20]:
+        ep = f.get("endpoints") or {}
+        pk = f.get("packets") or {}
+        by = f.get("bytes") or {}
+        lines.append(
+            f"  {_clean(f.get('protocol'))} {_clean(ep.get('a'))} <-> "
+            f"{_clean(ep.get('b'))} {_clean(f.get('app_protocol') or '')} "
+            f"{_clean(f.get('state') or '')} "
+            f"pkts={pk.get('a_to_b', 0) + pk.get('b_to_a', 0)} "
+            f"bytes={by.get('a_to_b', 0) + by.get('b_to_a', 0)}")
+    for t in (data.get("tls") or [])[:limit]:
+        ch = t.get("client_hello") or {}
+        if ch.get("sni"):
+            lines.append(f"tls sni {_clean(ch['sni'])} "
+                         f"alpn={_clean(ch.get('alpn'))}")
+        for cert in t.get("certificates") or []:
+            lines.append(f"  cert cn={_clean(cert.get('cn'))} "
+                         f"san={_clean(cert.get('san'))} "
+                         f"until={_clean(cert.get('not_after'))}")
+    for h in (data.get("http") or [])[:limit]:
+        if h.get("method"):
+            lines.append(f"http {_clean(h['method'])} "
+                         f"{_clean(h.get('host'))}{_clean(h.get('path'))}")
+        elif h.get("status"):
+            lines.append(f"http {h['status']} {_clean(h.get('reason'))}")
+    for h in (data.get("http2") or [])[:limit]:
+        for st in h.get("streams") or []:
+            hdrs = st.get("pseudo_headers") or {}
+            lines.append(f"h2 stream {st.get('id')} "
+                         f"{_clean(hdrs.get(':method'))} "
+                         f"{_clean(hdrs.get(':authority'))}"
+                         f"{_clean(hdrs.get(':path'))} "
+                         f"{_clean(hdrs.get(':status'))}")
+    dns = data.get("dns") or {}
+    for d in (dns.get("domains") or [])[:limit]:
+        mark = " TUNNEL?" if (d.get("tunnel_score") or 0) >= 50 else ""
+        lines.append(f"dns {_clean(d.get('domain'))} "
+                     f"queries={d.get('queries')} "
+                     f"score={d.get('tunnel_score')}{mark}")
+    for f in data.get("findings") or []:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: {_clean(f.get('detail'))}")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    return "\n".join(lines)
+
 
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
@@ -856,7 +926,23 @@ def _format_main(cmd, argv):
     ap.add_argument("--pattern", default=None,
                     help="native: only strings matching this")
     ap.add_argument("--limit", type=int, default=100)
+    ap.add_argument("--symbol", default=None,
+                    help="disasm: symbol to start at, e.g. JNI_OnLoad")
+    ap.add_argument("--addr", default=None,
+                    help="disasm: virtual address to start at (0x.. ok)")
+    ap.add_argument("--offset", default=None,
+                    help="disasm: file offset to start at (0x.. ok)")
+    ap.add_argument("--count", type=int, default=64,
+                    help="disasm: instructions to print (default 64)")
+    ap.add_argument("--arch", default=None,
+                    help="disasm: arm64 or x86_64 (raw code needs it)")
+    ap.add_argument("--lib", default=None,
+                    help="disasm: which .so in an apk, substring")
+    ap.add_argument("--shallow", action="store_true",
+                    help="pcap: old counts-only summary")
     args = ap.parse_args(argv)
+    if args.count < 0:
+        ap.error("--count must be >= 0")
     try:
         from . import formats as F
         if cmd == "info":
@@ -891,7 +977,22 @@ def _format_main(cmd, argv):
         elif cmd == "ipa":
             data = F.inspect_ipa(args.target)
         elif cmd == "pcap":
-            data = F.parse_pcap(args.target)
+            if args.shallow:
+                data = F.parse_pcap(args.target)
+            else:
+                from .pcapdeep import analyze_pcap_deep
+                data = analyze_pcap_deep(args.target)
+        elif cmd == "disasm":
+            from .disasm import disassemble_target
+            num = lambda v: int(v, 0) if v is not None else None
+            data = disassemble_target(
+                args.target, symbol=args.symbol, addr=num(args.addr),
+                offset=num(args.offset), count=args.count,
+                arch=args.arch, lib=args.lib)
+            if data.get("error"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -910,6 +1011,10 @@ def _format_main(cmd, argv):
         if args.json:
             print(json.dumps(data, indent=2, ensure_ascii=False,
                              default=str))
+        elif cmd == "disasm":
+            print(_render_disasm(data))
+        elif cmd == "pcap" and not args.shallow:
+            print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
             for row in data[:args.limit]:
                 if isinstance(row, dict) and "string" in row:

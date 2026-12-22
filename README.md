@@ -94,11 +94,12 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-20 tools: analyze_apk, tainted_paths, list_classes,
+22 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
-analyze_ipa, analyze_pcap, analyze_js. parsed apk is cached
+analyze_ipa, analyze_pcap, analyze_js, disassemble,
+analyze_pcap_deep. parsed apk is cached
 between calls, follow-ups are fast.
 
 also takes a directory of dex. multi-dex apk fine, first dex
@@ -117,7 +118,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 64 tests,
+tests: `python3 -m unittest discover -s tests` — 99 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -133,7 +134,11 @@ matryoshka resources app.apk       # resources.arsc packages/types/entries
 matryoshka binary libfoo.so        # ELF. also Mach-O and PE by magic
 matryoshka binary app.exe
 matryoshka ipa app.ipa             # bundle id, mach-o, frameworks, provisioning
-matryoshka pcap capture.pcap       # dns, http hosts, tls sni, ip/port tops
+matryoshka pcap capture.pcap       # deep: flows, tcp reassembly, tls, h2, dns tunnel scores
+matryoshka pcap capture.pcap --shallow   # old counts-only summary
+matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
+matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 decoder, mine
+matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
 ```
 
@@ -143,8 +148,25 @@ dex versions 035-041 and compact dex are recognised (cdex says
 so instead of pretending). html report filters/sorts/groups,
 copy-path button, dark/light, print css, still one file.
 
-honest scope: native is symbols/strings/imports, not a
-disassembler. pcap is summary not wireshark. js is bundle
-triage not a deobfuscator. the apk path-walking is still the
-deep part, these are the "first five minutes on a new file"
-part so i stop installing three tools for that.
+native disassembly is real now: arm64 and x86-64 decoders
+written from scratch, plt/symbol names on call targets,
+unknown encodings come out as .inst/db instead of crashing.
+checked against llvm-objdump on a 973k-instruction .text:
+0.021% unknown. it is a decoder, not a decompiler, no
+control-flow recovery or lifting.
+
+pcap went deep too: flows, tcp reassembly with retransmit/
+gap accounting, tls handshakes (sni/alpn/ja3, cert cn/san/
+expiry), http/1, http/2 frames with hpack decoding
+(huffman included), dns answers and per-domain tunneling
+scores, findings for cleartext creds / old tls / expired
+certs / port scans. encrypted payloads stay encrypted,
+obviously. js is still bundle triage not a deobfuscator.
+
+want to see it hit something: examples/vuln-demo builds a
+deliberately vulnerable apk (exported activity -> intent
+extra -> exec, deep link -> webview) and runs the tool on
+it. docs/benchmark.md has the false-positive numbers on an
+80-case labelled corpus, precision/recall and where it is
+wrong, no cherry-picking. there is a github action too
+(action.yml) if you want --fail-on high in ci.

@@ -1,0 +1,35 @@
+# example workflow, not active where it sits.
+# copy this to .github/workflows/matryoshka.yml in the repo
+# that builds your apk, and point target at the built file.
+#
+# @main works today. once a v1 tag exists (see RELEASING.md),
+# pin to nocoe-ohayo/matryoshka@v1 instead so a push to main
+# cannot change what your ci runs.
+
+name: matryoshka
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # build your apk here, however you normally do it.
+      # the path below is the usual gradle output, change it.
+      # - run: ./gradlew assembleRelease
+
+      - uses: nocoe-ohayo/matryoshka@main
+        with:
+          target: app/build/outputs/apk/release/app-release.apk
+          # fail the job on tainted high/critical paths.
+          # medium and below still show in the job summary.
+          fail-on: high
+          # args: --max-depth 20

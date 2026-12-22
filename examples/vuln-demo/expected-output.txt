@@ -1,0 +1,28 @@
+vuln-demo.apk
+1 dex, 7 classes, 7 methods, 2 entries
+exported: com.example.vulndemo.DeepLinkActivity, com.example.vulndemo.MainActivity
+
+[critical] TAINTED command exec: java.lang.Runtime.exec
+  entry (exported): com.example.vulndemo.MainActivity.onCreate
+    -> com.example.vulndemo.Helper.run
+  data from: android.content.Intent.getStringExtra
+
+[high] TAINTED webview load: android.webkit.WebView.loadUrl
+  entry (exported): com.example.vulndemo.DeepLinkActivity.onCreate
+  data from: android.net.Uri.getQueryParameter
+
+[critical] reachable command exec: java.lang.Runtime.exec
+  entry (exported): com.example.vulndemo.MainActivity.onCreate
+    -> com.example.vulndemo.Maintenance.ping
+
+[medium] reachable network: java.net.URL.openConnection
+  entry (exported): com.example.vulndemo.MainActivity.onCreate
+    -> com.example.vulndemo.Sync.check
+
+dangerous calls no entry reaches (1, probably library/dead):
+  [critical] java.lang.Runtime.exec in com.example.vulndemo.LegacyDebug.wipe
+
+native: lib/arm64-v8a/libdemo.so (arm64, 64bit)
+  exports: Java_com_example_vulndemo_Native_exec
+  imports: system
+
