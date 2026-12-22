@@ -400,6 +400,23 @@ TOOLS = [
         "obfuscated names stay obfuscated.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_pyc",
+        "Python .pyc/.pyo/zipapp (.pyz) triage with my own "
+        "marshal parser -- nothing is loaded or executed. "
+        "Header (magic -> python version 3.8-3.14, timestamp "
+        "vs hash based), code object tree (qualname, filename, "
+        "line, args, flags, bytecode size), referenced names "
+        "with dangerous ones flagged (eval/exec/__import__/ "
+        "subprocess/ctypes/pickle...; a referenced name is a "
+        "mention, not a proven call), string consts with url "
+        "hosts and redacted secret-shaped values, long "
+        "bytes/base64 consts flagged as embedded-blob shaped, "
+        "home-dir filename leaks. Zipapps: every .pyc inside "
+        "parsed (bounded), .py counted. No bytecode "
+        "disassembly, opcode numbers move per release; "
+        "pre-3.8 layouts recognised and refused.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -439,7 +456,8 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "disassemble", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
                  "analyze_asar", "analyze_jar", "analyze_dotnet",
-                 "analyze_boot", "analyze_sqlite", "analyze_go")
+                 "analyze_boot", "analyze_sqlite", "analyze_go",
+                 "analyze_pyc")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -918,6 +936,9 @@ def _format_tool(name, path, args):
     if name == "analyze_go":
         from .gobin import analyze_go
         return analyze_go(path, limit=_limit(args))
+    if name == "analyze_pyc":
+        from .pyc import analyze_pyc
+        return analyze_pyc(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

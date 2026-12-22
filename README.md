@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-32 tools: analyze_apk, tainted_paths, list_classes,
+33 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, diff_targets.
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 232 tests,
+tests: `python3 -m unittest discover -s tests` — 237 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -155,6 +155,7 @@ matryoshka dotnet app.exe          # .net: metadata, pinvoke, entry -> Process.S
 matryoshka boot boot.img           # boot/vendor_boot/vbmeta: ramdisk, cmdline, avb footer
 matryoshka sqlite app.db           # sqlite: schema, rows, wal overlay, sensitive cols
 matryoshka go ./app                # go binary: pclntab funcs, buildinfo deps/settings
+matryoshka pyc app.pyc             # python bytecode: code tree, names, consts (also .pyz)
 ```
 
 aab works as a target for the normal path analysis too
@@ -335,6 +336,24 @@ functions, 1318 packages, 165 deps, main.main found.
 linked is not called, sums are reported not verified,
 garble names stay garbled, go1.2-1.15 pclntab is detected
 and said out loud instead of half-parsed.
+
+pyc too. someone hands you bytecode with no source, or a
+zipapp, and marshal.loads on untrusted bytes builds real
+code objects, one exec away from running the sample. so
+the marshal format is parsed by hand into plain dicts:
+header (magic to python version, timestamp vs hash based),
+code object tree (qualname, file, line, args, flags,
+bytecode size), referenced names with the dangerous ones
+flagged, string consts with url hosts and secret-shaped
+ones redacted, long bytes/base64 consts flagged as
+embedded-blob shaped. zipapp opens too, every .pyc inside
+parsed, .py counted. referenced name is a mention, not a
+proven call. no bytecode disassembly, opcode numbers move
+every release and a wrong table is worse than none.
+3.8-3.10 and 3.11+ layouts, older magics get named and
+refused instead of misread. tests compile real source with
+the running python and check my tree against the real code
+objects.
 
 ## vs rea, since people ask
 

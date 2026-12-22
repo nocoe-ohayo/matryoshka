@@ -848,7 +848,7 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar", "jar", "dotnet", "boot", "sqlite", "go")
+                    "asar", "jar", "dotnet", "boot", "sqlite", "go", "pyc")
 
 
 def _render_diff(data, limit=100):
@@ -1562,6 +1562,50 @@ def _render_go(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_pyc(data, limit=100):
+    c = data.get("counts") or {}
+    if data.get("kind") == "zipapp":
+        lines = [f"{_clean(data.get('name'))}  zipapp "
+                 f"{data.get('size')}b  {c.get('pyc')} pyc, "
+                 f"{c.get('py')} py, "
+                 f"{c.get('code_objects')} code objects, "
+                 f"__main__ {'yes' if data.get('has_main') else 'no'}"]
+        for m in (data.get("modules") or [])[:limit]:
+            lines.append(f"module {_clean(m['path'])} "
+                         f"py{_clean(m['python'])} "
+                         f"{m['code_objects']} code objects")
+    else:
+        h = data.get("header") or {}
+        lines = [f"{_clean(data.get('name'))}  pyc "
+                 f"python {_clean(h.get('python'))} "
+                 f"{data.get('size')}b  "
+                 f"{c.get('code_objects')} code objects, "
+                 f"{c.get('string_consts')} string consts"]
+        lines.append("hash-based" if h.get("hash_based")
+                     else f"source mtime {h.get('source_mtime')} "
+                          f"size {h.get('source_size')}")
+        for code in (data.get("code_objects") or [])[:limit]:
+            lines.append(
+                f"code {_clean(code['qualname'])} "
+                f"{_clean(code['filename'])}:"
+                f"{code['firstlineno']} "
+                f"{code['bytecode_size']}b bytecode"
+                + (f" [{', '.join(code['flags'])}]"
+                   if code.get("flags") else ""))
+        if data.get("hosts"):
+            lines.append("hosts: " + ", ".join(
+                f"{_clean(k)} x{v}" for k, v in
+                list(data["hosts"].items())[:limit]))
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append(_clean(data.get("note") or ""))
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1688,6 +1732,9 @@ def _format_main(cmd, argv):
         elif cmd == "go":
             from .gobin import analyze_go
             data = analyze_go(args.target, limit=args.limit)
+        elif cmd == "pyc":
+            from .pyc import analyze_pyc
+            data = analyze_pyc(args.target, limit=args.limit)
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1726,6 +1773,8 @@ def _format_main(cmd, argv):
             print(_render_sqlite(data, args.limit))
         elif cmd == "go":
             print(_render_go(data, args.limit))
+        elif cmd == "pyc":
+            print(_render_pyc(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1774,7 +1823,8 @@ def main(argv=None):
                          (".ear", "jar"), (".class", "jar"),
                          (".img", "boot"), (".db", "sqlite"),
                          (".sqlite", "sqlite"),
-                         (".sqlite3", "sqlite")):
+                         (".sqlite3", "sqlite"), (".pyc", "pyc"),
+                         (".pyo", "pyc"), (".pyz", "pyc")):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
@@ -1783,7 +1833,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go "
+               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc "
                "target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "
