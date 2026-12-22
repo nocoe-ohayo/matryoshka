@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-31 个工具：analyze_apk、tainted_paths、list_classes、
+32 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、analyze_go、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、di
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 225 个，
+测试：`python3 -m unittest discover -s tests` —— 232 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -143,6 +143,7 @@ matryoshka jar app.jar             # jar/war/class：入口、端点、污点到
 matryoshka dotnet app.exe          # .net：metadata、pinvoke、入口 -> Process.Start/反序列化
 matryoshka boot boot.img           # boot/vendor_boot/vbmeta：ramdisk、cmdline、avb footer
 matryoshka sqlite app.db           # sqlite：schema、行数、wal 叠加、敏感列
+matryoshka go ./app                # go 二进制：pclntab 函数、buildinfo 依赖/设置
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -261,6 +262,22 @@ table btree 数行、page 类型/freeblock/freelist 记账，
 page 只计数不雕刻，without-rowid 的行不数，sqlcipher
 看着像垃圾就明说。测试用 stdlib sqlite3 造真 db，再只用
 我的解析器读回来。
+
+go 也吃，因为老有人塞给我 strip 过的 go 二进制，好像那
+有什么用。strip 拿走的是 symtab，运行时打 traceback 要用
+的 pclntab 还在，里面每个函数名都在。所以自己解析：
+go1.16+ 的 pcHeader、functab、funcnametab，还有带构建机
+源码路径的 file table。buildinfo 也读，内联和指针两种
+形式：go 版本、module、每个依赖的版本、build settings
+（cgo、goos/goarch、vcs 脏没脏、ldflags）。有 section 就
+从 elf/pe/mach-o 的 section 找，没有就带校验的 magic
+扫描，反正 pe 把表藏在 .text 里。包计数，main.* 列出来，
+链了 os/exec 和 plugin 出 finding，module replace 和没
+-trimpath 的 home 目录路径也报。拿真 strip 过的 gh 验过：
+go1.27.1、42804 个函数、1318 个包、165 个依赖，
+main.main 找得到。链了不等于调用了，sum 只报告不验，
+garble 混淆的名字还是混淆的，go1.2-1.15 的 pclntab
+认出来明说，不半解析。
 
 ## 和 rea 比，因为老有人问
 

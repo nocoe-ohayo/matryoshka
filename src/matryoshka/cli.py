@@ -848,7 +848,7 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar", "jar", "dotnet", "boot", "sqlite")
+                    "asar", "jar", "dotnet", "boot", "sqlite", "go")
 
 
 def _render_diff(data, limit=100):
@@ -1521,6 +1521,47 @@ def _render_sqlite(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_go(data, limit=100):
+    bi = data.get("buildinfo") or {}
+    c = data.get("counts") or {}
+    lines = [f"{_clean(data.get('name'))}  go "
+             f"{_clean(bi.get('go_version') or '?')}  "
+             f"{_clean(data.get('container'))} {data.get('size')}b  "
+             f"{c.get('functions')} functions, "
+             f"{c.get('packages')} packages, "
+             f"{c.get('deps')} deps"]
+    if bi.get("path"):
+        lines.append(f"path {_clean(bi['path'])}")
+    mod = bi.get("module") or {}
+    if mod:
+        lines.append(f"module {_clean(mod.get('path'))} "
+                     f"{_clean(mod.get('version'))}")
+    settings = bi.get("build_settings") or {}
+    if settings:
+        lines.append("build " + " ".join(
+            f"{_clean(k)}={_clean(v)}"
+            for k, v in list(settings.items())[:limit]))
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for f in (data.get("main_functions") or [])[:limit]:
+        lines.append(f"main {_clean(f['name'])} "
+                     f"@{f['entry']:#x} {f.get('size')}b")
+    for p in (data.get("top_packages") or [])[:limit]:
+        lines.append(f"pkg {_clean(p['package'])} "
+                     f"{p['functions']} funcs")
+    for d in (bi.get("deps") or [])[:limit]:
+        lines.append(f"dep {_clean(d['path'])} "
+                     f"{_clean(d['version'])}"
+                     + (f" => {_clean(d['replaced_by'])}"
+                        if d.get("replaced_by") else ""))
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append(_clean(data.get("note") or ""))
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1644,6 +1685,9 @@ def _format_main(cmd, argv):
         elif cmd == "sqlite":
             from .sqlite import analyze_sqlite
             data = analyze_sqlite(args.target, limit=args.limit)
+        elif cmd == "go":
+            from .gobin import analyze_go
+            data = analyze_go(args.target, limit=args.limit)
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1680,6 +1724,8 @@ def _format_main(cmd, argv):
             print(_render_boot(data, args.limit))
         elif cmd == "sqlite":
             print(_render_sqlite(data, args.limit))
+        elif cmd == "go":
+            print(_render_go(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1737,7 +1783,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite "
+               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go "
                "target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "

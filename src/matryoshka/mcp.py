@@ -384,6 +384,22 @@ TOOLS = [
         "files error as no-magic.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_go",
+        "Go binary triage: pclntab + buildinfo parsed myself, "
+        "so a stripped binary still gives up every function "
+        "name (grouped by package, main.* listed), source file "
+        "paths from the file table (builder home dirs leak "
+        "without -trimpath), go version, module path/version, "
+        "every dependency with version, and build settings "
+        "(CGO_ENABLED, GOOS/GOARCH, vcs revision/dirty, "
+        "ldflags). Interesting linked packages flagged "
+        "(os/exec, plugin, net/http...); linked is not called. "
+        "ELF/PE/Mach-O sections when present, validated magic "
+        "scan when not. go1.2-1.15 pclntab detected but not "
+        "parsed; module sums reported, not verified; "
+        "obfuscated names stay obfuscated.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -423,7 +439,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "disassemble", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
                  "analyze_asar", "analyze_jar", "analyze_dotnet",
-                 "analyze_boot", "analyze_sqlite")
+                 "analyze_boot", "analyze_sqlite", "analyze_go")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -899,6 +915,9 @@ def _format_tool(name, path, args):
     if name == "analyze_sqlite":
         from .sqlite import analyze_sqlite
         return analyze_sqlite(path, limit=_limit(args))
+    if name == "analyze_go":
+        from .gobin import analyze_go
+        return analyze_go(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-31 tools: analyze_apk, tainted_paths, list_classes,
+32 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, diff_targets.
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 225 tests,
+tests: `python3 -m unittest discover -s tests` — 232 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -154,6 +154,7 @@ matryoshka jar app.jar             # jar/war/class: entries, endpoints, taint to
 matryoshka dotnet app.exe          # .net: metadata, pinvoke, entry -> Process.Start/deser
 matryoshka boot boot.img           # boot/vendor_boot/vbmeta: ramdisk, cmdline, avb footer
 matryoshka sqlite app.db           # sqlite: schema, rows, wal overlay, sensitive cols
+matryoshka go ./app                # go binary: pclntab funcs, buildinfo deps/settings
 ```
 
 aab works as a target for the normal path analysis too
@@ -315,6 +316,25 @@ pages are counted, not carved, without-rowid rows are not
 counted, sqlcipher looks like garbage and gets said so.
 tests build real dbs with stdlib sqlite3, then read them back
 with only my parser.
+
+go too, because people keep handing me stripped go binaries
+like that means something. strip takes the symtab, the
+pclntab the runtime needs for tracebacks stays, and it has
+every function name. so i parse it myself: go1.16+ pcHeader,
+functab, funcnametab, the file table with the build
+machine's source paths in it. buildinfo too, inline and
+pointer forms: go version, module, every dependency with
+its version, build settings (cgo, goos/goarch, vcs dirty,
+ldflags). sections from elf/pe/mach-o when they exist, a
+validated magic scan when they don't, pe hides the tables
+in .text anyway. packages get counted, main.* listed,
+os/exec and plugin linked gets a finding, module replace
+directives and home-dir paths without -trimpath too.
+checked on a real stripped gh binary: go1.27.1, 42804
+functions, 1318 packages, 165 deps, main.main found.
+linked is not called, sums are reported not verified,
+garble names stay garbled, go1.2-1.15 pclntab is detected
+and said out loud instead of half-parsed.
 
 ## vs rea, since people ask
 
