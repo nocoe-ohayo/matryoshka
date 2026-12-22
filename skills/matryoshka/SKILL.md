@@ -1,14 +1,14 @@
 ---
-name: sinkpath
+name: matryoshka
 description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, and JS bundles (endpoints/secrets/frameworks). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle to audit or look inside and no heavy toolchain is installed. CLI + 20-tool MCP server.
 ---
 
-# sinkpath
+# matryoshka
 
 jadx gives you code, then you grep exec and walk backwards by
 hand: who calls this, can an exported activity reach it, does the
 intent extra actually end up in there or is it a constant. that
-walking is the job. sinkpath does the walking.
+walking is the job. matryoshka does the walking.
 
 zero deps, pure python >= 3.10. no jadx, no jdk, no node. if
 python3 exists, this runs.
@@ -16,21 +16,21 @@ python3 exists, this runs.
 ## install
 
 ```bash
-pip install git+https://github.com/nocoe-ohayo/sinkpath
-sinkpath app.apk
+pip install git+https://github.com/nocoe-ohayo/matryoshka
+matryoshka app.apk
 ```
 
-no pip? clone and `PYTHONPATH=src python3 -m sinkpath app.apk`
+no pip? clone and `PYTHONPATH=src python3 -m matryoshka app.apk`
 works too, there is nothing to build.
 
 ## first move on any apk
 
 ```bash
-sinkpath app.apk                  # entry -> sink paths, tainted first
-sinkpath app.apk --tainted-only   # only data-actually-flows paths
-sinkpath app.apk --json           # machine readable, pc evidence included
-sinkpath app.apk --html report.html
-sinkpath app.apk --fail-on high   # exit 2 if tainted >= high, for ci
+matryoshka app.apk                  # entry -> sink paths, tainted first
+matryoshka app.apk --tainted-only   # only data-actually-flows paths
+matryoshka app.apk --json           # machine readable, pc evidence included
+matryoshka app.apk --html report.html
+matryoshka app.apk --fail-on high   # exit 2 if tainted >= high, for ci
 ```
 
 TAINTED = data from a source (intent extra, bundle, uri, prefs,
@@ -38,7 +38,7 @@ edittext, cursor...) reaches the dangerous call, tracked through
 registers, helper methods, return values and fields.
 reachable = an entry can call it but the data looks constant.
 both are "read these methods in this order", not proof. say so
-when you report. never call a path exploitable from sinkpath
+when you report. never call a path exploitable from matryoshka
 output alone, go read the method (show, below) first.
 
 entries are lifecycle methods, exported components first when the
@@ -49,14 +49,14 @@ startActivity, sms, file write, log leak and friends.
 ## browsing the dex (no decompiler needed)
 
 ```bash
-sinkpath classes app.apk [pattern]     # class list + super/exported
-sinkpath methods app.apk [pattern]     # method list
-sinkpath strings app.apk [pattern]     # string table, --xrefs who uses it
-sinkpath search app.apk query          # classes+methods+strings at once
-sinkpath class app.apk com.x.Main      # fields + methods of one class
-sinkpath show app.apk com.x.Helper.run # pseudocode + callers/callees
-sinkpath xrefs app.apk com.x.Helper.run
-sinkpath xrefs app.apk string:https://
+matryoshka classes app.apk [pattern]     # class list + super/exported
+matryoshka methods app.apk [pattern]     # method list
+matryoshka strings app.apk [pattern]     # string table, --xrefs who uses it
+matryoshka search app.apk query          # classes+methods+strings at once
+matryoshka class app.apk com.x.Main      # fields + methods of one class
+matryoshka show app.apk com.x.Helper.run # pseudocode + callers/callees
+matryoshka xrefs app.apk com.x.Helper.run
+matryoshka xrefs app.apk string:https://
 ```
 
 add `--json` to any of them, `--limit N`, `--regex` where a
@@ -65,7 +65,7 @@ pattern is taken. pattern is substring, case-insensitive.
 show prints register-level pseudocode. it is NOT jadx output,
 no variable names, no structured control flow. good enough to
 confirm "yes the extra flows into exec" or "no, constant".
-for readable java you still want jadx, sinkpath just tells you
+for readable java you still want jadx, matryoshka just tells you
 which 3 methods to open in it.
 
 typical loop: tainted path -> show the holder method -> xrefs
@@ -75,13 +75,13 @@ don't dump the whole apk into context, that's the point.
 ## mcp (agent tools)
 
 ```bash
-sinkpath mcp    # stdio mcp server
+matryoshka mcp    # stdio mcp server
 ```
 
 claude code:
 
 ```bash
-claude mcp add sinkpath -- sinkpath mcp
+claude mcp add matryoshka -- matryoshka mcp
 ```
 
 codex / cursor / generic mcp config:
@@ -89,7 +89,7 @@ codex / cursor / generic mcp config:
 ```json
 {
   "mcpServers": {
-    "sinkpath": { "command": "sinkpath", "args": ["mcp"] }
+    "matryoshka": { "command": "matryoshka", "args": ["mcp"] }
   }
 }
 ```
@@ -128,13 +128,13 @@ answer is "nothing found, X reflection sites not covered", not
 ## other formats (same tool)
 
 ```bash
-sinkpath info target            # what is this file, dex/native/modules
-sinkpath native app.apk [--pattern TEXT]   # .so arch/exports/jni, strings
-sinkpath resources app.apk      # resources.arsc entries
-sinkpath binary lib.so|app.exe|binary      # ELF / PE / Mach-O by magic
-sinkpath ipa app.ipa            # bundle, mach-o, frameworks, provisioning
-sinkpath pcap cap.pcap          # dns/http/tls-sni/ip/port summary
-sinkpath js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
+matryoshka info target            # what is this file, dex/native/modules
+matryoshka native app.apk [--pattern TEXT]   # .so arch/exports/jni, strings
+matryoshka resources app.apk      # resources.arsc entries
+matryoshka binary lib.so|app.exe|binary      # ELF / PE / Mach-O by magic
+matryoshka ipa app.ipa            # bundle, mach-o, frameworks, provisioning
+matryoshka pcap cap.pcap          # dns/http/tls-sni/ip/port summary
+matryoshka js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
 ```
 
 all take --json. aab is a normal analysis target too.

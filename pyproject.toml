@@ -3,9 +3,9 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sinkpath"
-version = "0.4.0"
-description = "apk entry to dangerous api paths, with dataflow. zero deps"
+name = "matryoshka"
+version = "0.5.0"
+description = "reverse engineering first pass: apk/ipa/native/pcap/js, entry to dangerous api paths. zero deps"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -13,10 +13,10 @@ authors = [{ name = "nocoe" }]
 keywords = ["android", "apk", "dex", "reverse-engineering", "taint", "call-graph"]
 
 [project.scripts]
-sinkpath = "sinkpath.cli:main"
+matryoshka = "matryoshka.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/nocoe-ohayo/sinkpath"
+Homepage = "https://github.com/nocoe-ohayo/matryoshka"
 
 [tool.setuptools.packages.find]
 where = ["src"]

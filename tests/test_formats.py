@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from sinkpath.formats import (  # noqa: E402
+from matryoshka.formats import (  # noqa: E402
     FormatsError, analyze_js, bundle_info, elf_strings, inspect_ipa,
     inspect_target, list_native, parse_arsc, parse_elf, parse_macho,
     parse_pcap, parse_pe, read_resources,

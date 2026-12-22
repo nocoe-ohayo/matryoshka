@@ -1,4 +1,4 @@
-"""Tiny DEX builder for sinkpath tests. No dependencies.
+"""Tiny DEX builder for matryoshka tests. No dependencies.
 
 It writes a real layout (sorted id sections, class_data, code_items,
 map_list, adler32 checksum, sha1 signature), not just enough bytes to

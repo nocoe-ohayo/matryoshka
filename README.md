@@ -1,4 +1,6 @@
-# sinkpath
+# matryoshka
+
+like the doll. apk inside aab inside xapk, dex inside apk, .so inside that, strings inside everything. open one layer, there is another. so, matryoshka.
 
 jadx is fine. but after decompile i still grep exec, then walk
 backwards by hand who calls this, who calls that, can an exported
@@ -7,7 +9,7 @@ there or is it a constant. that walking is the whole job. so i
 made the walking the tool.
 
 ```
-$ sinkpath app.apk
+$ matryoshka app.apk
 app.apk
 1 dex, 3 classes, 3 methods, 1 entries
 
@@ -37,26 +39,26 @@ says exported. then a taint pass with method summaries iterated
 to fixpoint, so `helper(getStringExtra(...))` doesn't hide.
 
 ```
-pip install git+https://github.com/nocoe-ohayo/sinkpath
-sinkpath app.apk
-sinkpath classes.dex --tainted-only
-sinkpath app.apk --json
-sinkpath app.apk --mermaid
-sinkpath app.apk --fail-on high   # exit 2 if tainted, for ci
-sinkpath app.apk --html report.html   # one file, filter in browser
+pip install git+https://github.com/nocoe-ohayo/matryoshka
+matryoshka app.apk
+matryoshka classes.dex --tainted-only
+matryoshka app.apk --json
+matryoshka app.apk --mermaid
+matryoshka app.apk --fail-on high   # exit 2 if tainted, for ci
+matryoshka app.apk --html report.html   # one file, filter in browser
 ```
 
 ## browsing, because paths make you want to look
 
 ```
-sinkpath classes app.apk [pattern]    # classes, super, exported
-sinkpath methods app.apk [pattern]
-sinkpath strings app.apk https:// --xrefs   # who uses this string
-sinkpath search app.apk webview       # classes+methods+strings
-sinkpath class app.apk com.x.Main     # fields + methods
-sinkpath show app.apk com.x.Helper.run
-sinkpath xrefs app.apk com.x.Helper.run
-sinkpath xrefs app.apk string:cmd
+matryoshka classes app.apk [pattern]    # classes, super, exported
+matryoshka methods app.apk [pattern]
+matryoshka strings app.apk https:// --xrefs   # who uses this string
+matryoshka search app.apk webview       # classes+methods+strings
+matryoshka class app.apk com.x.Main     # fields + methods
+matryoshka show app.apk com.x.Helper.run
+matryoshka xrefs app.apk com.x.Helper.run
+matryoshka xrefs app.apk string:cmd
 ```
 
 show prints pseudocode. bytecode with nicer names, registers,
@@ -69,27 +71,27 @@ want readable java. `--json` on all of these, `--limit`,
 
 ## agent bit: skill + mcp
 
-there is a skill in `skills/sinkpath/SKILL.md`, so your agent
+there is a skill in `skills/matryoshka/SKILL.md`, so your agent
 knows the loop (tainted paths first, show the holder, xrefs,
 say the blind spots out loud) instead of dumping the whole apk
 into context.
 
 ```
-/plugin marketplace add nocoe-ohayo/sinkpath
+/plugin marketplace add nocoe-ohayo/matryoshka
 ```
 
-or copy `skills/sinkpath/` into wherever your agent keeps
+or copy `skills/matryoshka/` into wherever your agent keeps
 skills. claude code, codex, cursor, whatever reads SKILL.md.
 
 mcp server too:
 
 ```
-sinkpath mcp
-claude mcp add sinkpath -- sinkpath mcp
+matryoshka mcp
+claude mcp add matryoshka -- matryoshka mcp
 ```
 
 ```json
-{ "mcpServers": { "sinkpath": { "command": "sinkpath", "args": ["mcp"] } } }
+{ "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
 20 tools: analyze_apk, tainted_paths, list_classes,
@@ -107,7 +109,7 @@ ghidra/ida for native, jadx + jdk for apk, node to run it,
 and firmware, use rea, this does none of that.
 
 for an apk though: rea hands your agent decompiled methods to
-read and the agent walks backwards itself. sinkpath is one
+read and the agent walks backwards itself. matryoshka is one
 python package, zero deps, and hands back the path already
 walked, source to sink, plus the browsing (classes/strings/
 xrefs/pseudocode) to check it, plus a skill that teaches the
@@ -139,15 +141,15 @@ no mystery sample apk in the repo.
 same zero-dep parser idea, other formats i kept needing:
 
 ```
-sinkpath info app.aab            # apk/aab/xapk/ipa/... what is this
-sinkpath native app.apk          # .so list: arch, exports, jni
-sinkpath native app.apk --pattern https://   # strings in the .so files
-sinkpath resources app.apk       # resources.arsc packages/types/entries
-sinkpath binary libfoo.so        # ELF. also Mach-O and PE by magic
-sinkpath binary app.exe
-sinkpath ipa app.ipa             # bundle id, mach-o, frameworks, provisioning
-sinkpath pcap capture.pcap       # dns, http hosts, tls sni, ip/port tops
-sinkpath js bundle.js            # urls, endpoints, secrets (redacted), frameworks
+matryoshka info app.aab            # apk/aab/xapk/ipa/... what is this
+matryoshka native app.apk          # .so list: arch, exports, jni
+matryoshka native app.apk --pattern https://   # strings in the .so files
+matryoshka resources app.apk       # resources.arsc packages/types/entries
+matryoshka binary libfoo.so        # ELF. also Mach-O and PE by magic
+matryoshka binary app.exe
+matryoshka ipa app.ipa             # bundle id, mach-o, frameworks, provisioning
+matryoshka pcap capture.pcap       # dns, http hosts, tls sni, ip/port tops
+matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
 ```
 
 aab works as a target for the normal path analysis too

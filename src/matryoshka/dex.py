@@ -1,4 +1,4 @@
-"""dex parsing, the parts sinkpath actually needs.
+"""dex parsing, the parts matryoshka actually needs.
 
 not a decompiler. we read the id tables, walk class_data to find
 every defined method, then decode its code_item just far enough to

@@ -13,10 +13,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from axml_builder import build_axml  # noqa: E402
 from dexbuild import build_dex, invoke35c, method_index, string_index  # noqa: E402
 
-from sinkpath import analyze  # noqa: E402
-from sinkpath.analysis import parse_manifest_exported  # noqa: E402
-from sinkpath.cli import main, render_mermaid, render_text  # noqa: E402
-from sinkpath.dex import DexError, decode, invoke_regs, parse_dex  # noqa: E402
+from matryoshka import analyze  # noqa: E402
+from matryoshka.analysis import parse_manifest_exported  # noqa: E402
+from matryoshka.cli import main, render_mermaid, render_text  # noqa: E402
+from matryoshka.dex import DexError, decode, invoke_regs, parse_dex  # noqa: E402
 
 EXTRA = [
     ("Landroid/content/Intent;", "getStringExtra",
@@ -372,8 +372,8 @@ class PolishTest(unittest.TestCase):
                 self.assertEqual(main([str(bad)]), 1)
 
     def test_html_and_mcp(self):
-        from sinkpath.cli import render_html
-        from sinkpath.mcp import handle
+        from matryoshka.cli import render_html
+        from matryoshka.mcp import handle
         with tempfile.TemporaryDirectory() as td:
             apk = write_apk(td, [make_dex()])
             report = analyze(str(apk))
@@ -405,7 +405,7 @@ class PolishTest(unittest.TestCase):
 
 class BrowseTest(unittest.TestCase):
     def browser(self, td):
-        from sinkpath.browse import Browser
+        from matryoshka.browse import Browser
         return Browser(str(write_apk(td, [make_dex()])))
 
     def test_classes_methods_strings_search(self):
@@ -440,7 +440,7 @@ class BrowseTest(unittest.TestCase):
                 b.classes("[bad", regex=True)
 
     def test_cli_subcommands_and_mcp_tools(self):
-        from sinkpath.mcp import handle
+        from matryoshka.mcp import handle
         with tempfile.TemporaryDirectory() as td:
             apk = str(write_apk(td, [make_dex()]))
             for argv in (["classes", apk], ["methods", apk, "run"],
@@ -472,12 +472,12 @@ class BrowseTest(unittest.TestCase):
 
     def test_skill_ships(self):
         root = Path(__file__).parent.parent
-        skill = (root / "skills/sinkpath/SKILL.md").read_text()
-        self.assertIn("name: sinkpath", skill)
-        self.assertIn("sinkpath mcp", skill)
+        skill = (root / "skills/matryoshka/SKILL.md").read_text()
+        self.assertIn("name: matryoshka", skill)
+        self.assertIn("matryoshka mcp", skill)
         plugin = json.loads(
             (root / ".claude-plugin/plugin.json").read_text())
-        self.assertEqual(plugin["name"], "sinkpath")
+        self.assertEqual(plugin["name"], "matryoshka")
 
 
 if __name__ == "__main__":

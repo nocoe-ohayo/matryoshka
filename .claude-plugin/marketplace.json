@@ -1,1 +1,1 @@
-{"name":"nocoe","owner":{"name":"nocoe"},"plugins":[{"description":"trace apk entry points to dangerous apis, browse dex without jadx","name":"sinkpath","source":"./"}]}
+{"name":"nocoe","owner":{"name":"nocoe"},"plugins":[{"description":"trace apk entry points to dangerous apis, browse dex without jadx","name":"matryoshka","source":"./"}]}

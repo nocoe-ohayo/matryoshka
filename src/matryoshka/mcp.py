@@ -1,7 +1,7 @@
 """mcp server over stdio, zero deps.
 
 rea needs node + jadx + a jdk to look at an apk. this is one
-python file: point your agent at `sinkpath mcp` and it can ask
+python file: point your agent at `matryoshka mcp` and it can ask
 for entry -> sink paths with the data followed, or just poke
 around the dex (classes/methods/strings, pseudocode, xrefs)
 without decompiling anything first. tools return the same
@@ -240,7 +240,7 @@ TOOLS = [
 
 _BROWSE_TOOLS = ("list_classes", "list_methods", "search_strings",
                  "search", "class_info", "show_method", "xrefs")
-# tools backed by sinkpath.formats, imported lazily so a build
+# tools backed by matryoshka.formats, imported lazily so a build
 # without it still serves the dex tools
 _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "list_native_libs", "analyze_native",
@@ -396,7 +396,7 @@ def _endpoints(path, args):
 
 
 # --- formats-backed tools ----------------------------------------
-# sinkpath.formats is a separate module (elf/macho/pe/ipa/pcap/
+# matryoshka.formats is a separate module (elf/macho/pe/ipa/pcap/
 # js/arsc). import it lazily and fail with a sentence, not a
 # traceback, if a build doesn't have it yet.
 def _formats(tool):
@@ -404,7 +404,7 @@ def _formats(tool):
         from . import formats
     except ImportError as e:
         raise DexError(
-            f"{tool} needs sinkpath.formats, which isn't in "
+            f"{tool} needs matryoshka.formats, which isn't in "
             f"this build ({e}); the dex tools still work") from None
     return formats
 
@@ -430,7 +430,7 @@ def _fmt_call(tool, fn_name, *args, **kwargs):
     fn = getattr(_formats(tool), fn_name, None)
     if fn is None:
         raise DexError(
-            f"{tool}: sinkpath.formats doesn't provide "
+            f"{tool}: matryoshka.formats doesn't provide "
             f"{fn_name}() in this build")
     try:
         return _jsonable(fn(*args, **kwargs))
@@ -495,7 +495,7 @@ def _native_blob(path, entry):
 def _elf_strings(tool, blob, pattern=None, limit=100, min_len=4):
     fn = getattr(_formats(tool), "elf_strings", None)
     if fn is None:
-        raise DexError(f"{tool}: sinkpath.formats doesn't "
+        raise DexError(f"{tool}: matryoshka.formats doesn't "
                        "provide elf_strings() in this build")
     try:
         out = fn(blob, min_len=min_len, limit=limit,
@@ -603,7 +603,7 @@ def _manifest_info(path):
     try:
         info = _fmt_call("manifest_info", "inspect_target", path)
     except DexError as e:
-        if "sinkpath.formats" not in str(e):
+        if "matryoshka.formats" not in str(e):
             raise
         return {"path": path, "manifest": None,
                 "exported_components": exported,
@@ -731,7 +731,7 @@ def handle(msg):
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "sinkpath",
+            "serverInfo": {"name": "matryoshka",
                            "version": __version__}}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": mid,
@@ -748,7 +748,7 @@ def handle(msg):
         except Exception as e:
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "content": [{"type": "text",
-                             "text": f"sinkpath: {e}"}],
+                             "text": f"matryoshka: {e}"}],
                 "isError": True}}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": mid, "result": {}}

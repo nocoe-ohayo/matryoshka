@@ -1,12 +1,12 @@
-"""sinkpath app.apk
+"""matryoshka app.apk
 
 prints entry -> sink paths. tainted ones first, those are the ones
 where data from an intent/bundle/etc actually reaches the dangerous
 call, at least as far as register tracking can tell.
 
 there's also a plain dex browser hiding in here:
-sinkpath classes|methods|strings|search|class|show|xrefs app.apk
-and `sinkpath mcp` for agents. same parser underneath, still
+matryoshka classes|methods|strings|search|class|show|xrefs app.apk
+and `matryoshka mcp` for agents. same parser underneath, still
 zero deps, no jadx/jdk/node.
 """
 
@@ -233,7 +233,7 @@ def render_html(report):
     return f"""<!doctype html>
 <html lang="en" data-theme="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sinkpath {e(report.target)}</title>
+<title>matryoshka {e(report.target)}</title>
 <style>
 :root{{--bg:#111;--fg:#eee;--card:#1a1a1a;--border:#333;
 --muted:#aaa;--steps:#9cf;--code:#fc9;--hl:#3a3410}}
@@ -268,7 +268,7 @@ padding:6px 0;z-index:1}}
   a{{color:#000;text-decoration:none}}
 }}
 </style></head><body>
-<h1>sinkpath</h1>
+<h1>matryoshka</h1>
 <p>{e(report.target)}<br>{len(report.dex_files)} dex,
 {report.classes} classes, {report.methods} methods,
 {len(report.entries)} entries</p>
@@ -421,13 +421,13 @@ document.addEventListener('keydown',ev=>{{
 }});
 function setTheme(name){{
   document.documentElement.dataset.theme=name;
-  try{{localStorage.setItem('sinkpath-theme',name);}}catch(e){{}}
+  try{{localStorage.setItem('matryoshka-theme',name);}}catch(e){{}}
 }}
 $('theme').addEventListener('click',()=>setTheme(
   document.documentElement.dataset.theme==='light'
     ?'dark':'light'));
 try{{
-  const saved=localStorage.getItem('sinkpath-theme');
+  const saved=localStorage.getItem('matryoshka-theme');
   if(saved)setTheme(saved);
   else if(window.matchMedia
       &&matchMedia('(prefers-color-scheme: light)').matches)
@@ -758,11 +758,11 @@ def _render_browse(cmd, data, args):
 
 
 def _browse_main(cmd, argv):
-    # browse is imported lazily down below: plain `sinkpath app.apk`
+    # browse is imported lazily down below: plain `matryoshka app.apk`
     # shouldn't pay for it, or break if it's missing for some reason
     if cmd in ("classes", "methods", "strings"):
         ap = argparse.ArgumentParser(
-            prog=f"sinkpath {cmd}",
+            prog=f"matryoshka {cmd}",
             description=f"list {cmd} in an apk/dex")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
         ap.add_argument("pattern", nargs="?", default=None,
@@ -776,7 +776,7 @@ def _browse_main(cmd, argv):
                             help="also show where each string is used")
     elif cmd == "search":
         ap = argparse.ArgumentParser(
-            prog="sinkpath search",
+            prog="matryoshka search",
             description="search classes, methods and strings at once")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
         ap.add_argument("query", help="text to look for")
@@ -784,13 +784,13 @@ def _browse_main(cmd, argv):
                         help="max results per kind (default 100)")
     elif cmd == "class":
         ap = argparse.ArgumentParser(
-            prog="sinkpath class",
+            prog="matryoshka class",
             description="one class in detail: fields and methods")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
         ap.add_argument("query", help="class name, e.g. com.x.Main")
     elif cmd == "show":
         ap = argparse.ArgumentParser(
-            prog="sinkpath show",
+            prog="matryoshka show",
             description="pseudocode for one method, plus its "
                         "callers/callees/strings/fields")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
@@ -800,7 +800,7 @@ def _browse_main(cmd, argv):
                              "e.g. '(Ljava/lang/String;)V'")
     else:   # xrefs
         ap = argparse.ArgumentParser(
-            prog="sinkpath xrefs",
+            prog="matryoshka xrefs",
             description="who calls this method / who uses this string")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
         ap.add_argument("query",
@@ -834,7 +834,7 @@ def _browse_main(cmd, argv):
     except (DexError, OSError, re.error, ImportError) as e:
         # ambiguous/not-found comes back as DexError with the
         # candidates in the message; clean it, it may quote dex names
-        print(f"sinkpath: {_clean(e)}", file=sys.stderr)
+        print(f"matryoshka: {_clean(e)}", file=sys.stderr)
         return 1
     try:
         if args.json:
@@ -850,7 +850,7 @@ _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js")
 
 def _format_main(cmd, argv):
-    ap = argparse.ArgumentParser(prog=f"sinkpath {cmd}")
+    ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--pattern", default=None,
@@ -904,7 +904,7 @@ def _format_main(cmd, argv):
             else:
                 data = F.parse_macho(blob, _P(args.target).name)
     except Exception as e:
-        print(f"sinkpath: {_clean(e)}", file=sys.stderr)
+        print(f"matryoshka: {_clean(e)}", file=sys.stderr)
         return 1
     try:
         if args.json:
@@ -952,11 +952,11 @@ def main(argv=None):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
-        prog="sinkpath",
+        prog="matryoshka",
         description="apk entry -> dangerous api paths, with dataflow",
-        epilog="browse instead: sinkpath classes|methods|strings|"
+        epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; "
-               "sinkpath mcp runs the mcp server")
+               "matryoshka mcp runs the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
     fmt = ap.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true")
@@ -970,14 +970,14 @@ def main(argv=None):
     ap.add_argument("--fail-on", choices=list(SEVERITY_RANK),
                     help="exit 2 if a tainted path at/above this severity")
     ap.add_argument("--version", action="version",
-                    version=f"sinkpath {__version__}")
+                    version=f"matryoshka {__version__}")
     args = ap.parse_args(argv)
     if args.max_depth < 0:
         ap.error("--max-depth must be >= 0")
     try:
         report = analyze(args.target, max_depth=args.max_depth)
     except (DexError, OSError) as e:
-        print(f"sinkpath: {_clean(e)}", file=sys.stderr)
+        print(f"matryoshka: {_clean(e)}", file=sys.stderr)
         return 1
     if args.tainted_only:
         report.paths = [p for p in report.paths if p.tainted]
