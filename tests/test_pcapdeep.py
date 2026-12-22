@@ -130,7 +130,8 @@ class TestHttpReassembly(unittest.TestCase):
         self.assertEqual(resps[0]["body_length"], 5)
 
     def test_credentials_redacted_and_gzip(self):
-        body = zlib.compress(b"hello gzip world", wbits=31)
+        co = zlib.compressobj(wbits=31)  # gzip wrapper
+        body = co.compress(b"hello gzip world") + co.flush()
         req = (b"POST /login HTTP/1.1\r\nHost: example.com\r\n"
                b"Authorization: Basic dXNlcjpoaWQkZW5zZWNyZXQ=\r\n"
                b"Cookie: session=supersecretvalue; theme=dark\r\n"

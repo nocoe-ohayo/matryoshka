@@ -1,7 +1,7 @@
-# good first issues (drafts)
+# good first issues
 
-four small, real gaps, written up so they can be opened as
-issues as-is once nocoe says go. each one is scoped to a
+four small, real gaps, opened as issues #1-#4 on github.
+this file is the same text, kept for reference. each one is scoped to a
 file or two plus a test. the test style everywhere is the
 same: fixtures are built byte by byte in `tests/dexbuild.py`
 (dex) or with struct helpers in `tests/test_formats.py`
