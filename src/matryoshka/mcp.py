@@ -417,6 +417,22 @@ TOOLS = [
         "pre-3.8 layouts recognised and refused.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_oci",
+        "Docker save tar or OCI image layout tar triage: "
+        "config (user, env with secret-shaped values redacted, "
+        "entrypoint/cmd, exposed ports, labels), build history "
+        "(curl|sh and chmod 777 flagged), and every layer "
+        "listed from memory (entries/files/bytes, setuid and "
+        "world-writable files, sensitive paths like "
+        "/etc/shadow/.ssh/private keys/.env, whiteouts and "
+        "opaque dirs where later layers delete files that "
+        "still exist in earlier ones, executables in tmp "
+        "dirs, device nodes). OCI blob digests and docker "
+        "rootfs diff_ids are actually verified, mismatches "
+        "are findings. Nothing extracted to disk, layer file "
+        "contents not read, signatures not checked.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -457,7 +473,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "native_xrefs", "unpack_tree", "wasm_info",
                  "analyze_asar", "analyze_jar", "analyze_dotnet",
                  "analyze_boot", "analyze_sqlite", "analyze_go",
-                 "analyze_pyc")
+                 "analyze_pyc", "analyze_oci")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -939,6 +955,9 @@ def _format_tool(name, path, args):
     if name == "analyze_pyc":
         from .pyc import analyze_pyc
         return analyze_pyc(path, limit=_limit(args))
+    if name == "analyze_oci":
+        from .oci import analyze_oci
+        return analyze_oci(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

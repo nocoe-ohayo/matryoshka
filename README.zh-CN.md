@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-33 个工具：analyze_apk、tainted_paths、list_classes、
+34 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、analyze_go、analyze_pyc、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、analyze_go、analyze_pyc、analyze_oci、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 237 个，
+测试：`python3 -m unittest discover -s tests` —— 243 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -145,6 +145,7 @@ matryoshka boot boot.img           # boot/vendor_boot/vbmeta：ramdisk、cmdline
 matryoshka sqlite app.db           # sqlite：schema、行数、wal 叠加、敏感列
 matryoshka go ./app                # go 二进制：pclntab 函数、buildinfo 依赖/设置
 matryoshka pyc app.pyc             # python 字节码：code 树、名字、常量（.pyz 也行）
+matryoshka oci image.tar           # docker save / oci layout：config、layer、digest 真校验
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -293,6 +294,19 @@ code object 树（qualname、文件、行号、参数、flags、
 更糟。3.8-3.10 和 3.11+ 两种 layout，更老的 magic
 认出来拒绝，不误读。测试拿运行中的 python 编译真源码，
 把我的树和真 code object 对。
+
+oci 也吃，给镜像 tar 不给 registry 登录的那种。docker
+save 格式和 oci layout 都行，反正一路 tar 下去：先看
+config（以什么用户跑、env 里密钥形状的值打码、
+entrypoint/cmd、端口、labels），build history 里
+curl 管道 sh 和 chmod 777 标出来，然后每个 layer 在
+内存里列一遍，什么都不解到磁盘：setuid 二进制、
+/etc/shadow 和私钥和 .env、whiteout（后面 layer 删了
+文件，前面 layer 的 tar 里它还躺着）、tmp 目录里的
+可执行文件、设备节点。digest 真校验，oci blob 对它的
+sha256 名字，docker layer 对 rootfs diff_id，对不上
+就是 finding。layer 里文件内容不读，列表干净不等于
+镜像干净，签名也不验。
 
 ## 和 rea 比，因为老有人问
 

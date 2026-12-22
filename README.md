@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-33 tools: analyze_apk, tainted_paths, list_classes,
+34 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, diff_targets.
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 237 tests,
+tests: `python3 -m unittest discover -s tests` — 243 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -156,6 +156,7 @@ matryoshka boot boot.img           # boot/vendor_boot/vbmeta: ramdisk, cmdline, 
 matryoshka sqlite app.db           # sqlite: schema, rows, wal overlay, sensitive cols
 matryoshka go ./app                # go binary: pclntab funcs, buildinfo deps/settings
 matryoshka pyc app.pyc             # python bytecode: code tree, names, consts (also .pyz)
+matryoshka oci image.tar           # docker save / oci layout: config, layers, digests checked
 ```
 
 aab works as a target for the normal path analysis too
@@ -354,6 +355,21 @@ every release and a wrong table is worse than none.
 refused instead of misread. tests compile real source with
 the running python and check my tree against the real code
 objects.
+
+oci too, image tars instead of a registry login. docker
+save format and oci layout both, tar all the way down:
+config first (what user it runs as, env with secret-shaped
+values redacted, entrypoint/cmd, ports, labels), build
+history with curl-pipe-shell and chmod 777 flagged, then
+every layer listed from memory, nothing extracted: setuid
+binaries, /etc/shadow and private keys and .env files,
+whiteouts where a later layer deletes a file that is
+still sitting in the earlier layer tar, executables in
+tmp dirs, device nodes. digests get checked for real, oci
+blobs against their sha256 name and docker layers against
+rootfs diff_ids, a mismatch is a finding. layer file
+contents are not read, a clean listing is not a clean
+image, and signatures are not checked.
 
 ## vs rea, since people ask
 

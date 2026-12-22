@@ -441,7 +441,7 @@ class CliMcpTest(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_mcp_tool(self):
-        self.assertEqual(len(TOOLS), 33)
+        self.assertEqual(len(TOOLS), 34)
         self.assertIn("diff_targets", [t["name"] for t in TOOLS])
         reply = handle({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",

@@ -848,7 +848,8 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar", "jar", "dotnet", "boot", "sqlite", "go", "pyc")
+                    "asar", "jar", "dotnet", "boot", "sqlite", "go", "pyc",
+                    "oci")
 
 
 def _render_diff(data, limit=100):
@@ -1606,6 +1607,52 @@ def _render_pyc(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_oci(data, limit=100):
+    c = data.get("counts") or {}
+    lines = [f"{_clean(data.get('name'))}  "
+             f"{_clean(data.get('kind'))} {data.get('size')}b  "
+             f"{c.get('images')} images, {c.get('layers')} layers"]
+    for image in (data.get("images") or [])[:limit]:
+        if image.get("repo_tags"):
+            lines.append("tags " + ", ".join(
+                _clean(t) for t in image["repo_tags"]))
+        cfg = image.get("config") or {}
+        if cfg:
+            lines.append(
+                f"{_clean(cfg.get('os'))}/"
+                f"{_clean(cfg.get('architecture'))} "
+                f"user={_clean(cfg.get('user'))} "
+                f"entrypoint={_clean(cfg.get('entrypoint'))} "
+                f"cmd={_clean(cfg.get('cmd'))}")
+            if cfg.get("exposed_ports"):
+                lines.append("ports " + ", ".join(
+                    _clean(p) for p in cfg["exposed_ports"]))
+            for env in (cfg.get("env") or [])[:limit]:
+                lines.append(f"env {_clean(env)}")
+        for layer in (image.get("layers") or [])[:limit]:
+            lines.append(
+                f"layer {_clean(layer['name'])} "
+                f"{layer['entries']} entries, "
+                f"{layer['files']} files, "
+                f"{layer['total_file_bytes']}b"
+                + (" diff_id ok" if layer.get("diff_id_match")
+                   else ""))
+            for key in ("setuid", "sensitive", "whiteouts",
+                        "tmp_executables"):
+                for item in (layer.get(key) or [])[:limit]:
+                    path = item["path"] if isinstance(
+                        item, dict) else item
+                    lines.append(f"  {key} {_clean(path)}")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append(_clean(data.get("note") or ""))
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1735,6 +1782,9 @@ def _format_main(cmd, argv):
         elif cmd == "pyc":
             from .pyc import analyze_pyc
             data = analyze_pyc(args.target, limit=args.limit)
+        elif cmd == "oci":
+            from .oci import analyze_oci
+            data = analyze_oci(args.target, limit=args.limit)
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1775,6 +1825,8 @@ def _format_main(cmd, argv):
             print(_render_go(data, args.limit))
         elif cmd == "pyc":
             print(_render_pyc(data, args.limit))
+        elif cmd == "oci":
+            print(_render_oci(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1833,7 +1885,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc "
+               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc|oci "
                "target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "

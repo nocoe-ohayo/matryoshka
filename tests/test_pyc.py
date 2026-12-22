@@ -150,7 +150,7 @@ class PycTest(unittest.TestCase):
             self.assertEqual(main(["pyc", str(p) + ".nope"]), 1)
             names = [t["name"] for t in TOOLS]
             self.assertIn("analyze_pyc", names)
-            self.assertEqual(len(TOOLS), 33)
+            self.assertEqual(len(TOOLS), 34)
             reply = handle({
                 "jsonrpc": "2.0", "id": 1,
                 "method": "tools/call",
