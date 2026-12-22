@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "matryoshka"
-version = "0.5.0"
+version = "0.5.1"
 description = "reverse engineering first pass: apk/ipa/native/pcap/js, entry to dangerous api paths. zero deps"
 readme = "README.md"
 requires-python = ">=3.10"

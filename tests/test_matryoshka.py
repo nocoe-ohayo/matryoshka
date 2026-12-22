@@ -396,6 +396,25 @@ class PolishTest(unittest.TestCase):
             self.assertTrue(all(p["hit"]["tainted"]
                                 for p in data["paths"]))
 
+    def test_native_blob_relative_dir(self):
+        # relative dir path used to fail every legit entry
+        import os
+        from matryoshka.mcp import _native_blob
+        with tempfile.TemporaryDirectory() as td:
+            lib = Path(td) / "lib" / "arm64"
+            lib.mkdir(parents=True)
+            (lib / "libx.so").write_bytes(b"\x7fELFfake")
+            cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                self.assertEqual(
+                    _native_blob(".", "lib/arm64/libx.so"),
+                    b"\x7fELFfake")
+                with self.assertRaises(DexError):
+                    _native_blob(".", "../outside.so")
+            finally:
+                os.chdir(cwd)
+
     def test_mermaid_escapes_names(self):
         with tempfile.TemporaryDirectory() as td:
             apk = write_apk(td, [make_dex()])

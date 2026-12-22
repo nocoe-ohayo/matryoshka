@@ -477,8 +477,9 @@ def _native_blob(path, entry):
                 raise DexError(f"{entry}: too big")
             return zf.read(inner)
     if os.path.isdir(path):
-        full = os.path.normpath(os.path.join(path, entry))
-        if not full.startswith(os.path.abspath(path)):
+        base = os.path.abspath(path)
+        full = os.path.normpath(os.path.join(base, entry))
+        if full != base and not full.startswith(base + os.sep):
             raise DexError(f"bad native path {entry}")
         with open(full, "rb") as fh:
             return fh.read(cap + 1)

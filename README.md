@@ -101,21 +101,6 @@ analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js. parsed apk is cached
 between calls, follow-ups are fast.
 
-## vs rea, honestly
-
-rea is an orchestration layer over other people's engines:
-ghidra/ida for native, jadx + jdk for apk, node to run it,
-170+ tools across every format. if you reverse electron apps
-and firmware, use rea, this does none of that.
-
-for an apk though: rea hands your agent decompiled methods to
-read and the agent walks backwards itself. matryoshka is one
-python package, zero deps, and hands back the path already
-walked, source to sink, plus the browsing (classes/strings/
-xrefs/pseudocode) to check it, plus a skill that teaches the
-loop. narrower. that part is still the point, it just isn't
-only paths anymore.
-
 also takes a directory of dex. multi-dex apk fine, first dex
 wins on duplicate classes like ART.
 
@@ -132,7 +117,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 63 tests,
+tests: `python3 -m unittest discover -s tests` — 64 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
