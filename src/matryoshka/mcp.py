@@ -237,7 +237,10 @@ TOOLS = [
         "starting at a symbol like JNI_OnLoad, a virtual address, "
         "or entry. Call targets get symbol/PLT names. This is a "
         "real decoder, not strings: unknown encodings come back "
-        "as .inst/db instead of crashing.",
+        "as .inst/db instead of crashing. cfg=true adds basic "
+        "blocks + fallthrough/branch/call edges over the same "
+        "window (linear scan, not control-flow recovery: indirect "
+        "targets and code outside the window are not followed).",
         {"path": _PATH,
          "symbol": {"type": "string",
                     "description": "symbol to start at, e.g. JNI_OnLoad"},
@@ -247,6 +250,8 @@ TOOLS = [
                  "description": "apk only: .so name substring"},
          "arch": {"type": "string",
                   "description": "arm64 or x86_64, raw code only"},
+         "cfg": {"type": "boolean", "default": False,
+                 "description": "also return basic blocks/edges"},
          "count": {"type": "integer", "default": 64,
                    "minimum": 1, "maximum": 2000}}),
     _tool(
@@ -721,7 +726,8 @@ def _format_tool(name, path, args):
             addr=args.get("addr") if isinstance(args.get("addr"), int)
             else None,
             count=count, arch=args.get("arch") or None,
-            lib=args.get("lib") or None)
+            lib=args.get("lib") or None,
+            cfg=bool(args.get("cfg")))
     return _fmt_call(name, "analyze_js", path)
 
 

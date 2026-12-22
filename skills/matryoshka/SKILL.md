@@ -135,6 +135,7 @@ matryoshka binary lib.so|app.exe|binary      # ELF / PE / Mach-O by magic
 matryoshka ipa app.ipa            # bundle, mach-o, frameworks, provisioning
 matryoshka pcap cap.pcap          # deep: flows/reassembly/tls certs/h2 hpack/dns tunnel scores
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad   # arm64/x86-64 disassembly
+matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad --cfg   # basic blocks/edges, linear scan
 matryoshka js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
 ```
 

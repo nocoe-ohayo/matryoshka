@@ -11,8 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from matryoshka.disasm import (  # noqa: E402
-    DisasmError, decode_arm64, decode_x86_64, disassemble,
-    disassemble_target,
+    DisasmError, build_cfg, decode_arm64, decode_x86_64,
+    disassemble, disassemble_target,
 )
 
 # encodings below were checked against clang/llvm-objdump (arm64)
@@ -579,6 +579,173 @@ class FuzzRegressionTest(unittest.TestCase):
                    {"count": "many"}, {"lib": b"x"}):
             r = disassemble_target(elf, **kw)
             self.assertTrue(r["error"], kw)
+
+
+def edge_tuples(cfg):
+    return [(e["from"], e["to"], e["kind"], e["target"])
+            for e in cfg["edges"]]
+
+
+class CfgTest(unittest.TestCase):
+    # same shape both arches: init, loop body with a conditional
+    # branch back, then a call out of the window and a ret.
+    # encodings checked with the decoder above, addresses 0x1000+
+
+    def test_arm64_loop_and_call(self):
+        words = [0xD2800000,   # mov x0, #0
+                 0x91000400,   # add x0, x0, #1     <- loop head
+                 0xF100141F,   # cmp x0, #5
+                 0x54FFFFC1,   # b.ne 0x1004
+                 0x9400003C,   # bl 0x1100
+                 0xD65F03C0]   # ret
+        cfg = build_cfg(disassemble(struct.pack("<6I", *words),
+                                    "arm64", base=0x1000))
+        self.assertEqual([b["addrs"] for b in cfg["blocks"]],
+                         [[0x1000], [0x1004, 0x1008, 0x100C],
+                          [0x1010, 0x1014]])
+        self.assertEqual(edge_tuples(cfg), [
+            (0, 1, "fallthrough", 0x1004),
+            (1, 1, "branch", 0x1004),      # the loop, self edge
+            (1, 2, "fallthrough", 0x1010),
+            (2, None, "call", 0x1100),     # outside the window
+        ])
+        st = cfg["stats"]
+        self.assertEqual((st["blocks"], st["edges"],
+                          st["instructions"]), (3, 4, 6))
+        self.assertEqual(st["largest_block"],
+                         {"id": 1, "start": 0x1004, "instructions": 3})
+        self.assertEqual((st["branches"], st["calls"], st["rets"],
+                          st["edges_outside_window"],
+                          st["indirect_edges"]), (1, 1, 1, 1, 0))
+        self.assertEqual(cfg["blocks"][1]["end"], 0x1010)
+
+    def test_x86_loop_and_call(self):
+        code = bytes.fromhex(
+            "31c0"          # xor eax, eax
+            "83c001"        # add eax, 1          <- loop head
+            "83f805"        # cmp eax, 5
+            "75f8"          # jne 0x1002
+            "e8f1000000"    # call 0x1100
+            "c3")           # ret
+        cfg = build_cfg(disassemble(code, "x86_64", base=0x1000))
+        self.assertEqual([b["addrs"] for b in cfg["blocks"]],
+                         [[0x1000], [0x1002, 0x1005, 0x1008],
+                          [0x100A, 0x100F]])
+        self.assertEqual(edge_tuples(cfg), [
+            (0, 1, "fallthrough", 0x1002),
+            (1, 1, "branch", 0x1002),
+            (1, 2, "fallthrough", 0x100A),
+            (2, None, "call", 0x1100),
+        ])
+        self.assertEqual(cfg["stats"]["largest_block"]["id"], 1)
+
+    def test_unconditional_branch_leaves_dead_block(self):
+        # linear scan: the skipped mov still forms a block, we
+        # don't pretend to know it's unreachable
+        words = [0x14000002,   # b 0x1008
+                 0xD2800020,   # mov x0, #1 (skipped)
+                 0xD65F03C0]   # ret
+        cfg = build_cfg(disassemble(struct.pack("<3I", *words),
+                                    "arm64", base=0x1000))
+        self.assertEqual([b["start"] for b in cfg["blocks"]],
+                         [0x1000, 0x1004, 0x1008])
+        self.assertEqual(edge_tuples(cfg), [
+            (0, 2, "branch", 0x1008),   # no fallthrough, b is b
+            (1, 2, "fallthrough", 0x1008),
+        ])                              # ret block: no edges
+
+    def test_x86_indirect_call_and_jmp(self):
+        code = bytes.fromhex(
+            "eb02"      # jmp 0x1004
+            "9090"      # nop, nop (skipped)
+            "ffd0"      # call rax
+            "ffe0"      # jmp rax
+            "c3")       # ret
+        cfg = build_cfg(disassemble(code, "x86_64", base=0x1000))
+        self.assertEqual([b["addrs"] for b in cfg["blocks"]],
+                         [[0x1000], [0x1002, 0x1003],
+                          [0x1004, 0x1006], [0x1008]])
+        self.assertEqual(edge_tuples(cfg), [
+            (0, 2, "branch", 0x1004),
+            (1, 2, "fallthrough", 0x1004),
+            (2, None, "call", None),     # indirect, target unknown
+            (2, None, "branch", None),
+        ])
+        self.assertEqual(cfg["stats"]["indirect_edges"], 2)
+
+    def test_call_target_is_leader_but_call_does_not_split(self):
+        words = [0x94000003,   # bl 0x100C
+                 0xD65F03C0,   # ret (same block as the bl)
+                 0xD2800020,   # mov x0, #1 (after ret, own block)
+                 0x91000400,   # add x0, x0, #1  <- call target
+                 0xD65F03C0]   # ret
+        cfg = build_cfg(disassemble(struct.pack("<5I", *words),
+                                    "arm64", base=0x1000))
+        self.assertEqual([b["addrs"] for b in cfg["blocks"]],
+                         [[0x1000, 0x1004], [0x1008],
+                          [0x100C, 0x1010]])
+        self.assertEqual(edge_tuples(cfg), [
+            (0, 2, "call", 0x100C),
+            (1, 2, "fallthrough", 0x100C),
+        ])
+
+    def test_data_targets_are_not_leaders(self):
+        # adr / rip-relative lea carry a branch_target for xrefs,
+        # but control doesn't go there, so no split, no edge
+        words = [0x10000040,   # adr x0, 0x1008
+                 0xD2800020,   # mov x0, #1
+                 0xD2800040,   # mov x0, #2
+                 0xD65F03C0]   # ret
+        cfg = build_cfg(disassemble(struct.pack("<4I", *words),
+                                    "arm64", base=0x1000))
+        self.assertEqual(len(cfg["blocks"]), 1)
+        self.assertEqual(cfg["edges"], [])
+        code = bytes.fromhex("488d0500000000"  # lea rax, [rip+0]
+                             "c3")             # ret
+        cfg = build_cfg(disassemble(code, "x86_64", base=0x1000))
+        self.assertEqual(len(cfg["blocks"]), 1)
+        self.assertEqual(cfg["edges"], [])
+
+    def test_x86_call_through_memory_is_indirect(self):
+        # call [rip+0]: branch_target is the slot, not the callee
+        code = bytes.fromhex("ff1500000000" "c3")
+        cfg = build_cfg(disassemble(code, "x86_64", base=0x1000))
+        self.assertEqual(len(cfg["blocks"]), 1)
+        self.assertEqual(edge_tuples(cfg),
+                         [(0, None, "call", None)])
+
+    def test_empty_and_running_off_the_end(self):
+        cfg = build_cfg([])
+        self.assertEqual(cfg["blocks"], [])
+        self.assertIsNone(cfg["stats"]["largest_block"])
+        # no terminator: fallthrough out of the window
+        words = [0xD2800020, 0xD2800040]
+        cfg = build_cfg(disassemble(struct.pack("<2I", *words),
+                                    "arm64", base=0x1000))
+        self.assertEqual(edge_tuples(cfg),
+                         [(0, None, "fallthrough", 0x1008)])
+        # conditional branch as the last insn: both ways leave
+        cfg = build_cfg(disassemble(bytes.fromhex("7510"),
+                                    "x86_64", base=0x1000))
+        self.assertEqual(edge_tuples(cfg), [
+            (0, None, "branch", 0x1012),
+            (0, None, "fallthrough", 0x1002),
+        ])
+        with self.assertRaises(DisasmError):
+            build_cfg("not instructions")
+
+    def test_disassemble_target_cfg_opt_in(self):
+        words = [0xD2800000, 0x91000400, 0xF100141F,
+                 0x54FFFFC1, 0x9400003C, 0xD65F03C0]
+        code = struct.pack("<6I", *words)
+        r = disassemble_target(code, arch="arm64", count=6)
+        self.assertIsNone(r["error"])
+        self.assertNotIn("cfg", r)
+        r = disassemble_target(code, arch="arm64", count=6,
+                               cfg=True)
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["cfg"]["stats"]["blocks"], 3)
+        self.assertEqual(r["cfg"]["blocks"][1]["start"], 4)
 
 
 if __name__ == "__main__":

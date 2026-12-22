@@ -856,11 +856,49 @@ def _render_disasm(data):
         lines[0] += f"  {_clean(data['symbol'])}"
     for w in data.get("warnings") or []:
         lines.append(f"warning: {_clean(w)}")
-    for ins in data.get("instructions") or []:
-        if ins.get("symbol"):
-            lines.append(f"{_clean(ins['symbol'])}:")
-        lines.append(f"  {ins['addr']:#x}:  {ins['bytes']:<24} "
-                     f"{_clean(ins['text'])}")
+    cfg = data.get("cfg")
+    if not cfg:
+        for ins in data.get("instructions") or []:
+            if ins.get("symbol"):
+                lines.append(f"{_clean(ins['symbol'])}:")
+            lines.append(f"  {ins['addr']:#x}:  {ins['bytes']:<24} "
+                         f"{_clean(ins['text'])}")
+        return "\n".join(lines)
+    st = cfg.get("stats") or {}
+    big = st.get("largest_block") or {}
+    lines.append(
+        f"cfg: {st.get('blocks')} blocks, {st.get('edges')} edges, "
+        f"{st.get('instructions')} insns, largest block "
+        f"{big.get('id')} ({big.get('instructions')} insns), "
+        f"{st.get('branches')} branches, {st.get('calls')} calls, "
+        f"{st.get('rets')} rets")
+    by_addr = {i["addr"]: i for i in data.get("instructions") or []}
+    out_edges = {}
+    for e in cfg.get("edges") or []:
+        out_edges.setdefault(e["from"], []).append(e)
+    for block in cfg.get("blocks") or []:
+        head = (f"block {block['id']}  {block['start']:#x}-"
+                f"{block['end']:#x}  {block['instructions']} insns")
+        if block.get("symbol"):
+            head += f"  {_clean(block['symbol'])}"
+        lines.append(head)
+        for addr in block["addrs"]:
+            ins = by_addr.get(addr)
+            if ins:
+                lines.append(f"  {ins['addr']:#x}:  "
+                             f"{ins['bytes']:<24} "
+                             f"{_clean(ins['text'])}")
+        for e in out_edges.get(block["id"], []):
+            if e["to"] is not None:
+                where = f"block {e['to']}"
+            elif e["target"] is not None:
+                where = f"{e['target']:#x} (outside window)"
+            else:
+                where = "? (indirect)"
+            lines.append(f"  -> {where}  [{e['kind']}]")
+    lines.append("linear-scan cfg, not control-flow recovery: "
+                 "indirect targets and code outside the window "
+                 "are not followed")
     return "\n".join(lines)
 
 
@@ -938,6 +976,9 @@ def _format_main(cmd, argv):
                     help="disasm: arm64 or x86_64 (raw code needs it)")
     ap.add_argument("--lib", default=None,
                     help="disasm: which .so in an apk, substring")
+    ap.add_argument("--cfg", action="store_true",
+                    help="disasm: basic blocks + edges over the "
+                         "window (linear scan, not full recovery)")
     ap.add_argument("--shallow", action="store_true",
                     help="pcap: old counts-only summary")
     args = ap.parse_args(argv)
@@ -988,7 +1029,7 @@ def _format_main(cmd, argv):
             data = disassemble_target(
                 args.target, symbol=args.symbol, addr=num(args.addr),
                 offset=num(args.offset), count=args.count,
-                arch=args.arch, lib=args.lib)
+                arch=args.arch, lib=args.lib, cfg=args.cfg)
             if data.get("error"):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)

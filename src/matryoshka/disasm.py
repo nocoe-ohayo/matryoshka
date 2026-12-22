@@ -20,6 +20,11 @@ branch/call goes, and also where adr/adrp/ldr-literal and x86
 rip-relative operands point, since that's what you want for xrefs
 anyway. category is one of call/branch/ret/load/store/alu/other.
 disassemble_target adds symbol / target_symbol when it knows names.
+
+build_cfg turns a linear instruction list into basic blocks.
+that's a linear-scan cfg, not control-flow recovery: indirect
+branches have no target, code outside the window is an edge to
+nowhere, and bytes that are really data still decode as insns.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from pathlib import Path
 
 __all__ = [
     "DisasmError",
+    "build_cfg",
     "decode_arm64",
     "decode_x86_64",
     "disassemble",
@@ -2427,6 +2433,144 @@ def disassemble(code, arch, base=0, count=None):
     return out
 
 
+def _conditional(insn):
+    """is this branch one that can also fall through. mnemonic
+    based, both arches: arm64 b.cond/cbz/tbz..., x86 jcc/loop.
+    b.al is always taken so it counts as unconditional."""
+    m = insn["mnemonic"].removeprefix("lock ")
+    if m in ("cbz", "cbnz", "tbz", "tbnz",
+             "loop", "loope", "loopne", "jrcxz"):
+        return True
+    if m.startswith("b."):
+        return m != "b.al"
+    return m.startswith("j") and m not in ("jmp", "jmpf")
+
+
+def _cfg_target(insn):
+    """where control actually goes, or None if indirect. x86
+    call/jmp through memory (call [rip+...], the usual plt-ish
+    indirect) carries the slot address in branch_target, which
+    is a fine xref but not a control-flow target, so the "["
+    in the operands vetoes it."""
+    if "[" in insn["operands"]:
+        return None
+    return insn["branch_target"]
+
+
+def build_cfg(instructions):
+    """basic blocks over a linear instruction list (the dicts
+    disassemble / disassemble_target produce).
+
+    leaders: the first insn, every branch/call target that lands
+    on an insn in the list, and the insn right after a branch or
+    ret. a call does not end a block, it returns to the next insn,
+    so the block just gets a call edge on top of whatever its
+    last insn does. branch_target on adr/adrp/ldr-literal and
+    rip-relative operands is not control flow, category decides,
+    so those never make leaders or edges.
+
+    edges: {from, to, kind, target, from_addr}. kind is
+    fallthrough / branch / call. to is a block id, or None when
+    the edge leaves the window (target still says where, for
+    direct branches/calls) or the target is indirect (target
+    None too, br x2 / jmp rax style). a conditional branch gets
+    both a branch and a fallthrough edge, an unconditional one
+    only the branch, ret gets nothing. a block that just runs
+    off the end of the list gets a fallthrough edge to None.
+
+    honest limits: this is linear scan. unreachable bytes after
+    an unconditional branch still form a block, jump tables and
+    indirect targets are not resolved, nothing outside the
+    window is followed. good for "where are the loops / how
+    branchy is this function", not a recovered cfg.
+    """
+    if not isinstance(instructions, (list, tuple)):
+        raise DisasmError("build_cfg needs a list of instructions")
+    insns = list(instructions)
+    if not insns:
+        return {"blocks": [], "edges": [],
+                "stats": {"blocks": 0, "edges": 0, "instructions": 0,
+                          "largest_block": None, "branches": 0,
+                          "calls": 0, "rets": 0,
+                          "edges_outside_window": 0,
+                          "indirect_edges": 0}}
+    index_of = {}
+    for i, insn in enumerate(insns):
+        index_of.setdefault(insn["addr"], i)
+    leaders = {0}
+    for i, insn in enumerate(insns):
+        if insn["category"] in ("branch", "call"):
+            tgt = _cfg_target(insn)
+            if tgt is not None and tgt in index_of:
+                leaders.add(index_of[tgt])
+        if insn["category"] in ("branch", "ret") \
+                and i + 1 < len(insns):
+            leaders.add(i + 1)
+    starts = sorted(leaders)
+    blocks = []
+    for bid, lo in enumerate(starts):
+        hi = starts[bid + 1] if bid + 1 < len(starts) else len(insns)
+        chunk = insns[lo:hi]
+        block = {"id": bid, "start": chunk[0]["addr"],
+                 "end": chunk[-1]["addr"] + chunk[-1]["size"],
+                 "instructions": len(chunk),
+                 "addrs": [c["addr"] for c in chunk]}
+        if chunk[0].get("symbol"):
+            block["symbol"] = chunk[0]["symbol"]
+        blocks.append(block)
+    # an edge only lands in a block if the target is that block's
+    # first insn. a branch into the middle of an insn (or into
+    # the middle of a block, which leaders should have prevented)
+    # is outside as far as this is concerned.
+    block_start = {b["start"]: b["id"] for b in blocks}
+
+    def edge(bid, kind, target, from_addr):
+        return {"from": bid, "to": block_start.get(target),
+                "kind": kind, "target": target,
+                "from_addr": from_addr}
+
+    edges = []
+    for bid, block in enumerate(blocks):
+        lo = starts[bid]
+        chunk = insns[lo:lo + block["instructions"]]
+        for insn in chunk:
+            if insn["category"] == "call":
+                edges.append(edge(bid, "call", _cfg_target(insn),
+                                  insn["addr"]))
+        last = chunk[-1]
+        nxt = last["addr"] + last["size"]
+        if last["category"] == "branch":
+            edges.append(edge(bid, "branch", _cfg_target(last),
+                              last["addr"]))
+            if _conditional(last):
+                edges.append(edge(bid, "fallthrough", nxt,
+                                  last["addr"]))
+        elif last["category"] != "ret":
+            # runs into the next block, or off the end of the
+            # window. either way the fallthrough target is nxt,
+            # to=None if no block starts there.
+            edges.append(edge(bid, "fallthrough", nxt, last["addr"]))
+    biggest = max(blocks, key=lambda b: b["instructions"])
+    stats = {
+        "blocks": len(blocks),
+        "edges": len(edges),
+        "instructions": len(insns),
+        "largest_block": {"id": biggest["id"],
+                          "start": biggest["start"],
+                          "instructions": biggest["instructions"]},
+        "branches": sum(1 for i in insns
+                        if i["category"] == "branch"),
+        "calls": sum(1 for i in insns if i["category"] == "call"),
+        "rets": sum(1 for i in insns if i["category"] == "ret"),
+        "edges_outside_window": sum(
+            1 for e in edges
+            if e["to"] is None and e["target"] is not None),
+        "indirect_edges": sum(1 for e in edges
+                              if e["target"] is None),
+    }
+    return {"blocks": blocks, "edges": edges, "stats": stats}
+
+
 class _Target:
     """a parsed binary, reduced to what disassembly needs: arch,
     entry, symbols {addr: name}, symbol list, and addr<->offset
@@ -2915,7 +3059,7 @@ def _zip_target(blob, name, lib, want_arch):
 
 
 def disassemble_target(path, symbol=None, addr=None, count=64,
-                       arch=None, offset=None, lib=None):
+                       arch=None, offset=None, lib=None, cfg=False):
     """disassemble a binary file: elf .so/executable, apk/aab (pick
     a .so with lib=), mach-o (fat picks arm64), pe, or raw machine
     code if arch= is given.
@@ -2928,6 +3072,7 @@ def disassemble_target(path, symbol=None, addr=None, count=64,
     warnings, error}. on failure error is a string and instructions
     is empty, no exception. instructions get symbol/target_symbol
     fields when the address is a known symbol (plt stubs included).
+    cfg=True adds a "cfg" key, build_cfg over the same window.
     """
     result = {"arch": None, "name": str(path), "start_addr": None,
               "symbol": symbol, "instructions": [], "warnings": [],
@@ -3046,6 +3191,8 @@ def disassemble_target(path, symbol=None, addr=None, count=64,
         if result["symbol"] is None:
             result["symbol"] = sym_map.get(start)
         result["instructions"] = insns
+        if cfg:
+            result["cfg"] = build_cfg(insns)
         return result
     except DisasmError as e:
         result["error"] = str(e)

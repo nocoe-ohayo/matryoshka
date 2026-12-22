@@ -118,7 +118,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 107 tests,
+tests: `python3 -m unittest discover -s tests` — 116 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -139,6 +139,7 @@ matryoshka pcap capture.pcap --shallow   # old counts-only summary
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
 matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 decoder, mine
 matryoshka disasm /bin/ls --addr 0x6d30
+matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
 matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
 ```
 
@@ -152,8 +153,20 @@ native disassembly is real now: arm64 and x86-64 decoders
 written from scratch, plt/symbol names on call targets,
 unknown encodings come out as .inst/db instead of crashing.
 checked against llvm-objdump on a 973k-instruction .text:
-0.021% unknown. it is a decoder, not a decompiler, no
-control-flow recovery or lifting.
+0.021% unknown. it is a decoder, not a decompiler, no lifting.
+
+`--cfg` splits the window you asked for into basic blocks:
+leaders are branch/call targets and whatever sits right after
+a branch or ret, edges come out labelled fallthrough /
+branch / call, with block/edge/largest-block counts on top.
+a call doesn't end a block, it returns, so the block just gets
+a call edge. that is a linear-scan cfg, not control-flow
+recovery: indirect branches (br x2, jmp rax, call [rip+...])
+have no target, code outside the window is an edge to
+nowhere, dead bytes after an unconditional branch still form
+a block, jump tables are not resolved. enough to see where
+the loops are and how branchy a function is before opening
+it somewhere heavier. mcp disassemble takes cfg=true too.
 
 pcap went deep too: flows, tcp reassembly with retransmit/
 gap accounting, tls handshakes (sni/alpn/ja3, cert cn/san/
@@ -179,8 +192,9 @@ know what's worth opening in a real decompiler. different job,
 not a smaller rea.
 
 boundaries, plainly: the disassembler is a decoder, not a
-decompiler. no control-flow recovery, no lifting, unknown
-encodings come out as .inst/db instead of a guess. pcap deep is
+decompiler. the cfg is linear-scan over the window you asked
+for, not control-flow recovery, and there is no lifting.
+unknown encodings come out as .inst/db instead of a guess. pcap deep is
 not wireshark: no decryption, tcp reassembly is best-effort on
 what got captured, dns tunnel scores are heuristics, not proof.
 taint paths over-approximate, docs/benchmark.md has the
