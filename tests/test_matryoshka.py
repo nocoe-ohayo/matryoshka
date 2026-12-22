@@ -1,5 +1,6 @@
 import io
 import json
+import struct
 import sys
 import tempfile
 import unittest
@@ -380,6 +381,13 @@ class PolishTest(unittest.TestCase):
             page = render_html(report)
             self.assertIn("TAINTED", page)
             self.assertIn("blind spots", page)
+            from test_disasm import make_elf
+            elf = str(Path(td) / "libx.so")
+            Path(elf).write_bytes(make_elf(
+                struct.pack("<II", 0xD65F03C0, 0xD65F03C0)))
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["funcs", elf]), 0)
+            self.assertIn("functions", out.getvalue())
             reply = handle({"jsonrpc": "2.0", "id": 1,
                             "method": "tools/list"})
             names = [t["name"] for t in reply["result"]["tools"]]
@@ -468,6 +476,7 @@ class BrowseTest(unittest.TestCase):
                          ["class", apk, "com.x.Main"],
                          ["show", apk, "com.x.Helper.run"],
                          ["xrefs", apk, "com.x.Helper.run"],
+                         ["unpack", apk],
                          ["classes", apk, "--json"]):
                 with redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(main(argv), 0, argv)
@@ -475,14 +484,22 @@ class BrowseTest(unittest.TestCase):
             reply = handle({"jsonrpc": "2.0", "id": 1,
                             "method": "tools/list"})
             names = [t["name"] for t in reply["result"]["tools"]]
-            self.assertEqual(len(names), 22)
+            self.assertEqual(len(names), 24)
+            self.assertIn("native_xrefs", names)
+            self.assertIn("unpack_tree", names)
+            from test_disasm import make_elf
+            elf = str(Path(td) / "libx.so")
+            Path(elf).write_bytes(make_elf(
+                struct.pack("<II", 0xD65F03C0, 0xD65F03C0)))
             for tool, args in (
                     ("list_classes", {"path": apk}),
                     ("search_strings", {"path": apk,
                                         "pattern": "cmd"}),
                     ("show_method", {"path": apk,
                                      "query": "com.x.Helper.run"}),
-                    ("xrefs", {"path": apk, "query": "string:cmd"})):
+                    ("xrefs", {"path": apk, "query": "string:cmd"}),
+                    ("unpack_tree", {"path": apk}),
+                    ("native_xrefs", {"path": elf})):
                 reply = handle({"jsonrpc": "2.0", "id": 2,
                                 "method": "tools/call",
                                 "params": {"name": tool,

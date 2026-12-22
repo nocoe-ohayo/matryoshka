@@ -96,12 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-22 tools: analyze_apk, tainted_paths, list_classes,
+24 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
-analyze_pcap_deep. parsed apk is cached
+analyze_pcap_deep, native_xrefs, unpack_tree.
+parsed apk is cached
 between calls, follow-ups are fast.
 
 also takes a directory of dex. multi-dex apk fine, first dex
@@ -120,7 +121,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 116 tests,
+tests: `python3 -m unittest discover -s tests` — 157 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -143,6 +144,8 @@ matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 decoder, mine
 matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
 matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
+matryoshka funcs libfoo.so         # native functions: callers, callees, string xrefs
+matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
 ```
 
 aab works as a target for the normal path analysis too
@@ -178,6 +181,15 @@ scores, findings for cleartext creds / old tls / expired
 certs / port scans. encrypted payloads stay encrypted,
 obviously. js is still bundle triage not a deobfuscator.
 
+funcs walks native code the same way: finds functions from
+entry/symbols, follows direct calls, prints who calls who and
+which strings each function touches. stripped /bin/ls: 96
+functions, 996 call sites, 181 string xrefs, 0.24s. indirect
+calls are counted, not guessed. unpack opens the doll all the
+way: zip/tar/gzip/cpio/ar nested inside each other, plus
+embedded signatures carved out, with hard size/depth limits so
+a zip bomb stays a report instead of a disk full.
+
 ## vs rea, since people ask
 
 rea is the big one. it drives real decompilers (hopper / ghidra /
@@ -212,3 +224,4 @@ it. docs/benchmark.md has the false-positive numbers on an
 80-case labelled corpus, precision/recall and where it is
 wrong, no cherry-picking. there is a github action too
 (action.yml) if you want --fail-on high in ci.
+

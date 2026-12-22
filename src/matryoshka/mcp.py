@@ -266,6 +266,28 @@ TOOLS = [
         "scans). Secret values are never returned.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "native_xrefs",
+        "Recursive-descent native analysis, zero deps: discover "
+        "functions in a stripped elf/mach-o/pe or an apk .so "
+        "(entry + symbols + call/tail/lea targets), who calls "
+        "whom, PLT/import call counts (GOT resolved), and which "
+        "functions reference which strings (x86 rip-relative, "
+        "arm64 adrp+add). Per-function cfg block/edge counts. "
+        "Indirect calls are counted, not resolved.",
+        {"path": _PATH,
+         "lib": {"type": "string",
+                 "description": "apk only: .so name substring"},
+         "limit": _LIMIT}),
+    _tool(
+        "unpack_tree",
+        "Recursively unpack nested containers in memory "
+        "(zip/apk/tar/gzip/bz2/xz/cpio/ar/uimage, depth and "
+        "size capped, zip-bomb safe) and carve embedded files "
+        "by validated signatures (elf/pe/zip/squashfs/dex/...), "
+        "with per-node format, size, sha256, entropy and "
+        "findings (traversal names, symlinks, high entropy).",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -281,7 +303,8 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "list_native_libs", "analyze_native",
                  "native_strings", "analyze_binary",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
-                 "disassemble", "analyze_pcap_deep")
+                 "disassemble", "analyze_pcap_deep",
+                 "native_xrefs", "unpack_tree")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -728,6 +751,16 @@ def _format_tool(name, path, args):
             count=count, arch=args.get("arch") or None,
             lib=args.get("lib") or None,
             cfg=bool(args.get("cfg")))
+    if name == "native_xrefs":
+        from .native_xref import analyze_native_xrefs
+        r = analyze_native_xrefs(path, lib=args.get("lib") or None)
+        lim = _limit(args)
+        r = dict(r, functions=(r.get("functions") or [])[:lim],
+                 string_xrefs=(r.get("string_xrefs") or [])[:lim])
+        return r
+    if name == "unpack_tree":
+        from .unpack import unpack_tree
+        return unpack_tree(path)
     return _fmt_call(name, "analyze_js", path)
 
 

@@ -847,7 +847,7 @@ def _browse_main(cmd, argv):
 
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
-                    "ipa", "pcap", "js", "disasm")
+                    "ipa", "pcap", "js", "disasm", "funcs", "unpack")
 
 
 def _render_disasm(data):
@@ -957,6 +957,64 @@ def _render_pcap_deep(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_funcs(data, limit=100):
+    st = data.get("stats") or {}
+    lines = [f"{_clean(data.get('name'))}  {_clean(data.get('arch'))}  "
+             f"{st.get('functions')} functions "
+             f"({st.get('discovered')} discovered, "
+             f"{st.get('symbol')} from symbols), "
+             f"{st.get('calls')} call sites, "
+             f"{st.get('imports')} imports, "
+             f"{st.get('string_xrefs')} string xrefs"]
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for f in (data.get("functions") or [])[:limit]:
+        calls = ", ".join(_clean(c.get("name") or hex(c["addr"]))
+                          for c in (f.get("calls") or [])[:6])
+        lines.append(f"{f['addr']:#x}  {_clean(f.get('name'))}  "
+                     f"size={f.get('size')} {f.get('source')} "
+                     f"callers={len(f.get('callers') or [])} "
+                     f"strings={len(f.get('strings') or [])}"
+                     + (f"  -> {calls}" if calls else ""))
+    imps = data.get("imports") or []
+    if imps:
+        lines.append("top imports: " + ", ".join(
+            f"{_clean(i.get('name'))} x{i.get('calls')}"
+            for i in imps[:15]))
+    return "\n".join(lines)
+
+
+def _render_unpack(node, limit=200):
+    lines = []
+    def walk(n, depth, prefix):
+        if len(lines) >= limit:
+            return
+        mark = " [truncated]" if n.get("truncated") else ""
+        lines.append(f"{prefix}{_clean(n.get('name'))}  "
+                     f"{_clean(n.get('format'))} {n.get('size')}b "
+                     f"entropy={n.get('entropy')}{mark}")
+        for f in n.get("findings") or []:
+            if isinstance(f, dict):
+                # findings carry different keys per kind (name for
+                # traversal, offset+format for carved, detail for
+                # limits); show whatever is actually there
+                detail = f.get("detail") or f.get("name") or ""
+                if f.get("offset") is not None:
+                    detail = (f"{_clean(f.get('format'))} "
+                              f"@ {f['offset']:#x} {detail}").strip()
+                lines.append(f"{prefix}  ! {_clean(f.get('kind'))}"
+                             + (f": {_clean(detail)}" if detail
+                                else ""))
+        if n.get("error"):
+            lines.append(f"{prefix}  error: {_clean(n['error'])}")
+        for c in n.get("children") or []:
+            walk(c, depth + 1, prefix + "  ")
+    walk(node, 0, "")
+    if len(lines) >= limit:
+        lines.append("... --limit for more, --json for all")
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -975,7 +1033,8 @@ def _format_main(cmd, argv):
     ap.add_argument("--arch", default=None,
                     help="disasm: arm64 or x86_64 (raw code needs it)")
     ap.add_argument("--lib", default=None,
-                    help="disasm: which .so in an apk, substring")
+                    help="disasm/funcs: which .so in an apk, "
+                         "substring")
     ap.add_argument("--cfg", action="store_true",
                     help="disasm: basic blocks + edges over the "
                          "window (linear scan, not full recovery)")
@@ -1034,6 +1093,20 @@ def _format_main(cmd, argv):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)
                 return 1
+        elif cmd == "funcs":
+            from .native_xref import analyze_native_xrefs
+            data = analyze_native_xrefs(args.target, lib=args.lib)
+            if data.get("error"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
+        elif cmd == "unpack":
+            from .unpack import unpack_tree
+            data = unpack_tree(args.target)
+            if data.get("error") and not data.get("children"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1054,6 +1127,10 @@ def _format_main(cmd, argv):
                              default=str))
         elif cmd == "disasm":
             print(_render_disasm(data))
+        elif cmd == "funcs":
+            print(_render_funcs(data, args.limit))
+        elif cmd == "unpack":
+            print(_render_unpack(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1101,8 +1178,10 @@ def main(argv=None):
         prog="matryoshka",
         description="apk entry -> dangerous api paths, with dataflow",
         epilog="browse instead: matryoshka classes|methods|strings|"
-               "search|class|show|xrefs app.apk [...]; "
-               "matryoshka mcp runs the mcp server")
+               "search|class|show|xrefs app.apk [...]; other "
+               "formats: info|native|resources|binary|ipa|pcap|js|"
+               "disasm|funcs|unpack target; matryoshka mcp runs "
+               "the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
     fmt = ap.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true")

@@ -91,12 +91,12 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-22 个工具：analyze_apk、tainted_paths、list_classes、
+24 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
-analyze_pcap_deep。解析好的 apk 在调用之间缓存，后续很快。
+analyze_pcap_deep、native_xrefs、unpack_tree。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -110,7 +110,7 @@ analyze_pcap_deep。解析好的 apk 在调用之间缓存，后续很快。
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 116 个，
+测试：`python3 -m unittest discover -s tests` —— 157 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -133,6 +133,8 @@ matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 解码器，我�
 matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
 matryoshka js bundle.js            # url、endpoint、密钥（打码）、框架
+matryoshka funcs libfoo.so         # native 函数：谁调用谁、碰了哪些字符串
+matryoshka unpack firmware.bin     # 递归解包 + 嵌入文件雕刻
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
