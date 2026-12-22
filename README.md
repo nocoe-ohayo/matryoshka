@@ -129,7 +129,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 288 tests,
+tests: `python3 -m unittest discover -s tests` — 293 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -151,7 +151,7 @@ matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
 matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 decoder, mine
 matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
-matryoshka lift libfoo.so --symbol JNI_OnLoad   # pseudo-c, coverage counted
+matryoshka lift libfoo.so --symbol JNI_OnLoad   # pseudo-c, strings inlined, coverage counted
 matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
 matryoshka funcs libfoo.so         # native functions: callers, callees, string xrefs
 matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
@@ -184,7 +184,14 @@ registers that were just written, adrp+add and lea folded.
 not a real decompiler, no types, registers stay registers,
 argument counts are guessed, and whatever does not lift stays
 in the output as asm("...") with a coverage count on top.
-on /bin/ls entry, 289/300 instructions lifted.
+on /bin/ls entry, 289/300 instructions lifted. lift reads the
+file's own string table too (.rodata, __cstring, .rdata,
+utf16le), so a lea of a format string comes out as the literal:
+bindtextdomain("coreutils", "/usr/share/locale"), not two hex
+numbers. suffix references into a longer string and the empty
+string get caught by reading at the exact address left in the
+output, which is a shape-checked guess, a plain integer that
+points at string bytes would turn into a literal too.
 
 `--cfg` splits the window you asked for into basic blocks:
 leaders are branch/call targets and whatever sits right after

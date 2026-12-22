@@ -140,7 +140,7 @@ matryoshka ipa app.ipa            # bundle, mach-o, frameworks, provisioning
 matryoshka pcap cap.pcap          # deep: flows/reassembly/tls certs/h2 hpack/dns tunnel scores
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad   # arm64/x86-64 disassembly
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad --cfg   # basic blocks/edges, linear scan
-matryoshka lift lib.so --symbol JNI_OnLoad   # pseudo-c, asm() fallback counted
+matryoshka lift lib.so --symbol JNI_OnLoad   # pseudo-c, string literals inlined, asm() fallback counted
 matryoshka js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
 matryoshka funcs lib.so           # native functions, callers/callees, string xrefs
 matryoshka unpack firmware.bin    # recursive unpack + embedded carving, hard limits
@@ -160,7 +160,10 @@ all take --json. aab is a normal analysis target too.
 native disassembly is a real arm64/x86-64 decoder; lift
 turns one function into pseudo-c (if/while where clear, asm()
 fallback with coverage counted, argument counts guessed,
-not a real decompiler); pcap is deep (reassembly/tls/h2/dns-tunnel)
+not a real decompiler; string literals are extracted from the
+file itself -- .rodata/__cstring/.rdata/utf16le at their virtual
+addresses, plus an exact-address read for suffix/empty-string
+refs, which is shape-checked but still a guess); pcap is deep (reassembly/tls/h2/dns-tunnel)
 but encrypted payloads stay encrypted; js = triage.
 asar: integrity hashes verified against the bytes, js scanned
 with comments/strings masked (regex, not an ast); non-literal

@@ -315,5 +315,114 @@ class LiftApiTest(unittest.TestCase):
         self.assertIn("not a real decompiler", r["pseudocode"])
 
 
+def make_elf_with_strings():
+    # x86-64, .text at 0x1000, .rodata at 0x2000 (vaddr == file
+    # offset for both, one pt_load over the lot). code leas four
+    # strings: a plain one, a suffix into a longer one, the empty
+    # string (nul right before "%lu"), and a utf16le one.
+    rodata = (b"hello %s\n\x00"          # 0x2000
+              b"\x00%lu\x00"              # 0x200a empty, 0x200b %lu
+              b"prefix-world\x00"         # 0x200f, suffix 0x2016
+              + "wide string".encode("utf-16-le") + b"\x00\x00"
+              + b"tail\x00")
+    wide_at = 0x2000 + rodata.index("w\x00i\x00".encode("latin1"))
+    targets = [0x2000, 0x2016, 0x200A, wide_at]
+    code = b""
+    for i, (modrm, target) in enumerate(
+            zip((0x3D, 0x35, 0x15, 0x0D), targets)):
+        addr = 0x1000 + len(code)
+        code += bytes([0x48, 0x8D, modrm]) + struct.pack(
+            "<i", target - (addr + 7))
+    code += b"\xe8" + struct.pack(
+        "<i", 0x1100 - (0x1000 + len(code) + 5))  # call helper
+    code += b"\xc3"
+    shstr = b"\x00.text\x00.rodata\x00.shstrtab\x00"
+    blob = bytearray(0x3000)
+    blob[0:64] = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8 + \
+        struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0x1000, 64, 0x2800,
+                    0, 64, 56, 1, 64, 4, 3)
+    blob[64:120] = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0,
+                               len(blob), len(blob), 0x1000)
+    blob[0x1000:0x1000 + len(code)] = code
+    blob[0x2000:0x2000 + len(rodata)] = rodata
+    blob[0x2700:0x2700 + len(shstr)] = shstr
+
+    def shdr(name, typ, flags, addr, off, size):
+        return struct.pack("<IIQQQQIIQQ", shstr.index(name.encode()),
+                           typ, flags, addr, off, size, 0, 0, 1, 0)
+    shdrs = [bytes(64),
+             shdr(".text", 1, 0x6, 0x1000, 0x1000, len(code)),
+             shdr(".rodata", 1, 0x2, 0x2000, 0x2000, len(rodata)),
+             shdr(".shstrtab", 3, 0, 0, 0x2700, len(shstr))]
+    for i, s in enumerate(shdrs):
+        blob[0x2800 + i * 64:0x2800 + (i + 1) * 64] = s
+    return bytes(blob)
+
+
+class LiftStringTableTest(unittest.TestCase):
+    def test_strings_come_from_the_file(self):
+        r = lift_target(make_elf_with_strings(), count=16)
+        self.assertIsNone(r["error"])
+        self.assertGreater(r["strings_extracted"], 3)
+        code = r["pseudocode"]
+        self.assertIn(r'sub_1100("hello %s\n", "world", "", '
+                      r'"wide string")', code)
+
+    def test_caller_strings_override_extracted(self):
+        r = lift_target(make_elf_with_strings(), count=16,
+                        strings={0x2000: "mine"})
+        self.assertIn('"mine"', r["pseudocode"])
+        self.assertNotIn("hello", r["pseudocode"])
+
+    def test_small_constant_is_not_a_string(self):
+        # mov esi, 0x20 ; ret -- a space char code, and the elf
+        # header at file offset 0x20 happens to read as "@"
+        blob = bytearray(make_elf_with_strings())
+        blob[0x1000:0x1006] = bytes.fromhex("be20000000c3")
+        r = lift_target(bytes(blob), count=2)
+        self.assertIn("rsi = 0x20;", r["pseudocode"])
+        self.assertNotIn('"@"', r["pseudocode"])
+
+    def test_strings_from_so_inside_apk(self):
+        import io
+        import tempfile
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("lib/arm64-v8a/libx.so",
+                        make_elf_with_strings())
+        with tempfile.NamedTemporaryFile(suffix=".apk") as fh:
+            fh.write(buf.getvalue())
+            fh.flush()
+            r = lift_target(fh.name, lib="libx", count=16)
+        self.assertIsNone(r["error"])
+        self.assertIn(r'"hello %s\n"', r["pseudocode"])
+
+    def test_system_binary_shows_string_literals(self):
+        # real sample: find a function native_xref says touches
+        # strings, lift it with no strings passed in, the literal
+        # has to show up in the pseudocode on its own.
+        path = next((p for p in ("/bin/ls", "/usr/bin/gh")
+                     if os.path.exists(p)), None)
+        if path is None:
+            self.skipTest("no /bin/ls or /usr/bin/gh here")
+        from matryoshka.native_xref import analyze_native_xrefs
+        xrefs = analyze_native_xrefs(path)
+        found = None
+        for func in xrefs.get("functions") or []:
+            if not func.get("strings"):
+                continue
+            r = lift_target(path, addr=func["addr"], count=512)
+            self.assertGreater(r["strings_extracted"], 0)
+            literals = [ln.strip() for ln in
+                        r["pseudocode"].splitlines()
+                        if '"' in ln and "asm(" not in ln]
+            if literals:
+                found = literals[0]
+                break
+        print(f"lift string literal {path}: {found}")
+        self.assertIsNotNone(found)
+
+
 if __name__ == "__main__":
     unittest.main()

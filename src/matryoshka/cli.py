@@ -1690,7 +1690,9 @@ def _render_lift(data):
             f"{_clean(data.get('name'))}  {_clean(data.get('arch'))}  "
             f"{st.get('lifted')}/{st.get('instructions')} lifted, "
             f"{st.get('asm_fallback')} asm fallback "
-            f"({st.get('coverage_pct')}%)")
+            f"({st.get('coverage_pct')}%)"
+            + (f", {data['strings_extracted']} strings extracted"
+               if data.get("strings_extracted") else ""))
         lines.append("")
     code = data.get("pseudocode")
     lines.append(_clean_block(code) if code else "(no code)")

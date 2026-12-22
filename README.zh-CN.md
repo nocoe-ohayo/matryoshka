@@ -117,7 +117,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 288 个，
+测试：`python3 -m unittest discover -s tests` —— 293 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -139,7 +139,7 @@ matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
 matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 解码器，我写的
 matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
-matryoshka lift libfoo.so --symbol JNI_OnLoad   # 伪 c，覆盖率计数
+matryoshka lift libfoo.so --symbol JNI_OnLoad   # 伪 c，字符串内联，覆盖率计数
 matryoshka js bundle.js            # url、endpoint、密钥（打码）、框架
 matryoshka funcs libfoo.so         # native 函数：谁调用谁、碰了哪些字符串
 matryoshka unpack firmware.bin     # 递归解包 + 嵌入文件雕刻
@@ -168,7 +168,13 @@ native 反汇编是真的了：arm64 和 x86-64 解码器从零写的，
 刚写过的参数寄存器，adrp+add 和 lea 折成一个地址。
 不是真反编译器，没类型，寄存器还是寄存器，参数个数是
 猜的，lift 不了的留在输出里写 asm("...")，上面有覆盖率
-计数。/bin/ls 入口 289/300 条 lift 成功。
+计数。/bin/ls 入口 289/300 条 lift 成功。lift 还会自己读
+文件里的字符串表（.rodata、__cstring、.rdata、utf16le），
+所以 lea 一个格式字符串出来的是字面量：
+bindtextdomain("coreutils", "/usr/share/locale")，不是两个
+十六进制数。指向长字符串中间的后缀引用和空字符串，靠
+回读输出里剩下的确切地址抓，那是个带形状检查的猜测，
+一个恰好指向字符串字节的普通整数也会被变成字面量。
 
 `--cfg` 把你要的窗口切成基本块：leader 是分支/调用目标和
 分支或 ret 后面紧跟的那条，边标 fallthrough / branch / call，

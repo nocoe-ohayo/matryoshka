@@ -20,14 +20,31 @@ stay asm). expression propagation is intra-block only and
 conservative: a mov immediate / address computation is inlined
 only when the register is read once before being rewritten, and
 never across a call.
+
+lift_target feeds itself strings now. it scans the string-ish
+sections (.rodata, __cstring/__const, .rdata, utf16le too) at
+their virtual addresses, so lea/adrp+add of a format string
+comes out as the literal instead of a hex number nobody can
+read. a second pass takes the hex constants still left in the
+pseudocode and reads a c string at exactly that address, which
+catches suffix references (into the middle of a longer string),
+the empty string, and strings in sections the scan skipped.
+that second pass is a guess with a shape check (mapped, not
+metadata, printable, nul-terminated), a plain integer that
+happens to point at string bytes would still turn into a
+literal. caller-passed strings/symbols merge on top and win.
 """
 
 from __future__ import annotations
 
+import io
 import re
 import sys
+import zipfile
+from pathlib import Path
 
-from .disasm import DisasmError, _norm_arch, build_cfg, disassemble_target
+from .disasm import (DisasmError, _norm_arch, _sniff, _zip_target,
+                     build_cfg, disassemble_target)
 
 __all__ = ["lift_function", "lift_target"]
 
@@ -2369,6 +2386,200 @@ def lift_function(instructions, arch, name=None, symbols=None,
     }
 
 
+# ------------------------------------------------------ string table
+# lift_target used to take strings from the caller or not at all,
+# which meant the cli/mcp path printed hex addresses. the file
+# knows its own strings, go read them at their virtual addresses.
+
+_MAX_STRING_BYTES = 4096     # one string, longer gets skipped
+_MAX_TABLE_STRINGS = 100_000
+_MAX_SCAN_BYTES = 32 << 20   # per range, a lying section size cap
+_UTF16LE_RE = re.compile(rb"(?<![\x20-\x7e])(?:[\x20-\x7e]\x00){3,}"
+                         rb"\x00\x00")
+# elf metadata: printable bytes that are not program strings.
+# a constant landing in .dynstr is a symbol name, not a literal
+# the code meant to print.
+_METADATA_SECTIONS = {
+    ".dynstr", ".strtab", ".shstrtab", ".dynsym", ".symtab",
+    ".gnu.hash", ".hash", ".gnu.version", ".gnu.version_r",
+    ".rela.dyn", ".rela.plt", ".rel.dyn", ".rel.plt", ".dynamic",
+    ".interp", ".eh_frame", ".eh_frame_hdr", ".got", ".got.plt",
+    ".init_array", ".fini_array", ".data.rel.ro",
+}
+
+
+def _is_string_section(name):
+    # mach-o ranges are named "segment,section"
+    sect = name.rsplit(",", 1)[-1]
+    return sect in ("__cstring", "__const", ".rdata") or \
+        sect == ".rodata" or sect.startswith(".rodata.")
+
+
+def _decode_string(raw):
+    """utf-8 text if raw is all printable, else None"""
+    if not raw or len(raw) > _MAX_STRING_BYTES:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    for ch in text:
+        if ch in "\t\n\r":
+            continue
+        if not ch.isprintable():
+            return None
+    return text
+
+
+def _scan_range_strings(blob, vaddr, off, size, out):
+    end = min(len(blob), off + size, off + _MAX_SCAN_BYTES)
+    if off < 0 or off >= end:
+        return
+    data = blob[off:end]
+    # nul-terminated chunks at their exact start address. a chunk
+    # glued to binary table bytes fails the printable check and
+    # gets skipped, the exact-address pass can still catch it.
+    pos = 0
+    while pos < len(data) and len(out) < _MAX_TABLE_STRINGS:
+        stop = data.find(b"\x00", pos)
+        if stop < 0:
+            break
+        if stop - pos >= 2:
+            text = _decode_string(data[pos:stop])
+            if text is not None:
+                out.setdefault(vaddr + pos, text)
+        pos = stop + 1
+    # utf16le, pe .rdata mostly. needs the double nul so a lone
+    # ascii string does not get read as wide by accident.
+    for m in _UTF16LE_RE.finditer(data):
+        if len(out) >= _MAX_TABLE_STRINGS:
+            break
+        text = m.group()[:-2].decode("utf-16-le", "replace")
+        if len(text) >= 3:
+            out.setdefault(vaddr + m.start(), text)
+
+
+def _extract_strings(target):
+    """{vaddr: text} from the target's own string sections.
+
+    ranges overlap on purpose in disasm._Target (sections plus
+    the pt_load covering them), so prefer the named string
+    sections and only fall back to every non-exec range when a
+    stripped binary has no section names left to go by.
+    """
+    out = {}
+    ranges = [r for r in target.ranges if r[2] and not r[3]]
+    picked = [r for r in ranges if _is_string_section(r[4])]
+    if not picked:
+        picked = [r for r in ranges
+                  if r[4] not in _METADATA_SECTIONS
+                  and not r[4].startswith(".note")]
+        if _has_named_sections(target):
+            # sections exist, the load/segment range covering
+            # them would only add header bytes as "strings"
+            picked = [r for r in picked if _is_named_section(r[4])]
+    # smallest first, skip a range another one already covered
+    picked.sort(key=lambda r: r[2])
+    covered = []
+    for vaddr, off, size, _exec, _name in picked:
+        if any(vaddr >= lo and vaddr + size <= hi
+               for lo, hi in covered):
+            continue
+        covered.append((vaddr, vaddr + size))
+        _scan_range_strings(target.blob, vaddr, off, size, out)
+        if len(out) >= _MAX_TABLE_STRINGS:
+            break
+    return out
+
+
+def _is_named_section(name):
+    # elf/pe sections (.rodata, UPX0), mach-o "segment,section".
+    # pt_loads ("load") and mach-o segments (__TEXT) are the
+    # unnamed covering ranges.
+    if name in ("", "load"):
+        return False
+    return not (name.startswith("__") and "," not in name)
+
+
+def _has_named_sections(target):
+    return any(_is_named_section(r[4]) for r in target.ranges)
+
+
+def _containing_range(target, addr):
+    best = None
+    for r in target.ranges:
+        if r[0] <= addr < r[0] + r[2]:
+            if best is None or r[2] < best[2]:
+                best = r
+    return best
+
+
+def _read_string_at(target, addr):
+    """c string at exactly addr, or None. the shape check is the
+    same one native_xref uses: mapped, not metadata, printable,
+    nul-terminated soon. empty string counts when the nul sits
+    right before another string, that is how "" is laid out in
+    .rodata (setlocale(6, "") points at the nul before "%lu")."""
+    # small constants are char codes and sizes far more often
+    # than string addresses (mov esi, 0x20 is a space, and the
+    # elf header at 0x20 reads as "@"). the table scan has no
+    # floor, it knows which section it is in.
+    if addr < 0x1000:
+        return None
+    got = _containing_range(target, addr)
+    if got is None:
+        return None
+    vaddr, off, size, exec_, name = got
+    if name in _METADATA_SECTIONS or name.startswith(".note"):
+        return None
+    if _has_named_sections(target) and not _is_named_section(name):
+        return None  # header / segment padding, not a section
+    start = off + (addr - vaddr)
+    end = min(len(target.blob), off + size,
+              start + _MAX_STRING_BYTES)
+    if start < 0 or start >= end:
+        return None
+    # utf16 first: ascii reading of "H\0i\0" would claim "H"
+    m = _UTF16LE_RE.match(target.blob, start, end)
+    if m:
+        return m.group()[:-2].decode("utf-16-le", "replace")
+    stop = target.blob.find(b"\x00", start, end)
+    if stop < 0:
+        return None
+    if stop == start:
+        if exec_:
+            return None
+        nxt = target.blob.find(b"\x00", start + 1, end)
+        if nxt > start + 2 and \
+                _decode_string(target.blob[start + 1:nxt]):
+            return ""
+        return None
+    if exec_ and stop - start < 3:
+        return None
+    return _decode_string(target.blob[start:stop])
+
+
+def _load_target(path, lib, arch):
+    """the parsed binary behind path, same picking rules as
+    disassemble_target (zip -> lib inside, fat -> slice), or
+    None when it is raw code / unreadable. string extraction
+    failing must never fail the lift itself."""
+    try:
+        if isinstance(path, (bytes, bytearray)):
+            blob, name = bytes(path), "<bytes>"
+        else:
+            p = Path(path)
+            if not p.is_file() or p.stat().st_size > (512 << 20):
+                return None
+            blob, name = p.read_bytes(), p.name
+        if zipfile.is_zipfile(io.BytesIO(blob)):
+            return _zip_target(blob, name, lib, _norm_arch(arch)
+                               if arch else None)
+        return _sniff(blob, name, _norm_arch(arch) if arch else None)
+    except Exception:
+        return None
+
+
 def lift_target(path, symbol=None, addr=None, count=512, arch=None,
                 lib=None, offset=None, symbols=None, strings=None,
                 name=None):
@@ -2376,10 +2587,13 @@ def lift_target(path, symbol=None, addr=None, count=512, arch=None,
 
     thin wrapper over disassemble_target: same start-point rules
     (symbol, then addr, then offset, then entry), then
-    lift_function over that window. symbols/strings are passed
-    through for call names and string literals. on failure the
-    result carries error and empty pseudocode, like
-    disassemble_target, instead of raising.
+    lift_function over that window. strings and symbols are
+    extracted from the file itself (elf/pe/mach-o, .so inside an
+    apk/ipa too) so address computations come out as literals
+    and call names; caller-passed symbols/strings merge on top
+    and win on conflict. strings_extracted says how many the
+    file gave up. on failure the result carries error and empty
+    pseudocode, like disassemble_target, instead of raising.
     """
     if not isinstance(count, int) or isinstance(count, bool) \
             or count <= 0:
@@ -2389,6 +2603,7 @@ def lift_target(path, symbol=None, addr=None, count=512, arch=None,
                           "lifted": 0, "asm_fallback": 0,
                           "coverage_pct": 0.0, "truncated": False},
                 "start_addr": None, "symbol": symbol,
+                "strings_extracted": 0,
                 "warnings": [], "error": "count must be a "
                 "positive integer"}
     result = disassemble_target(path, symbol=symbol, addr=addr,
@@ -2403,6 +2618,7 @@ def lift_target(path, symbol=None, addr=None, count=512, arch=None,
                   "truncated": count > _MAX_INSNS},
         "start_addr": result.get("start_addr"),
         "symbol": result.get("symbol"),
+        "strings_extracted": 0,
         "warnings": result.get("warnings", []),
         "error": result.get("error"),
     }
@@ -2410,11 +2626,41 @@ def lift_target(path, symbol=None, addr=None, count=512, arch=None,
         if not base["error"]:
             base["error"] = "no instructions decoded"
         return base
+    # the file's own strings/symbols first, caller's on top
+    target = _load_target(path, lib, arch)
+    auto_strings = _extract_strings(target) if target else {}
+    merged_strings = dict(auto_strings)
+    merged_strings.update(_norm_addr_map(strings))
+    merged_symbols = target.symbol_map() if target else {}
+    merged_symbols.update(_norm_addr_map(symbols))
+    func_name = name or result.get("symbol") \
+        or f"sub_{result['start_addr']:x}"
     lifted = lift_function(
-        result["instructions"], result["arch"],
-        name=name or result.get("symbol")
-        or f"sub_{result['start_addr']:x}",
-        symbols=symbols, strings=strings)
+        result["instructions"], result["arch"], name=func_name,
+        symbols=merged_symbols, strings=merged_strings)
+    if target is not None:
+        # second pass: hex constants still in the output that
+        # point at a c string (suffix refs, "", skipped sections)
+        extra = {}
+        for m in re.finditer(r"0x[0-9a-fA-F]+",
+                             lifted["pseudocode"]):
+            cand = int(m.group(), 16)
+            if cand in merged_strings or cand in merged_symbols \
+                    or cand in extra:
+                continue
+            text = _read_string_at(target, cand)
+            if text is not None:
+                extra[cand] = text
+        if extra:
+            auto_strings.update(extra)
+            merged_strings.update(extra)
+            # caller strings still win over the guess
+            merged_strings.update(_norm_addr_map(strings))
+            lifted = lift_function(
+                result["instructions"], result["arch"],
+                name=func_name, symbols=merged_symbols,
+                strings=merged_strings)
+    base["strings_extracted"] = len(auto_strings)
     lifted["stats"]["truncated"] = lifted["stats"]["truncated"] \
         or count > _MAX_INSNS
     base.update(lifted)
