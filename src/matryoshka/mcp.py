@@ -232,14 +232,20 @@ TOOLS = [
         "Analyze a single binary, format auto-detected: ELF "
         "(.so/executable), Mach-O (incl. fat), or PE "
         "(.exe/.dll). Sections/segments, imports/exports, "
-        "symbols, needed libraries. Zip-like targets fall "
+        "symbols, needed libraries. Mach-O also gets its code "
+        "signature parsed: code directory (ident/team/hash "
+        "type/page size/adhoc), entitlements plist key/values "
+        "(DER labelled, not decoded), CMS presence -- parsed "
+        "only, never verified. Zip-like targets fall "
         "back to target_info.",
         {"path": _PATH}),
     _tool(
         "analyze_ipa",
         "Inspect an iOS .ipa: bundle id, version, executable "
-        "Mach-O summary, frameworks, Info.plist highlights, "
-        "provisioning profile and entitlements.",
+        "Mach-O summary including code signature (adhoc, team, "
+        "entitlement keys, CMS presence; parsed, not verified), "
+        "frameworks, Info.plist highlights, provisioning "
+        "profile and entitlements.",
         {"path": _PATH}),
     _tool(
         "analyze_pcap",

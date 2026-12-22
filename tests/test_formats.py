@@ -671,6 +671,166 @@ class MachoTest(unittest.TestCase):
                 parse_macho(blob)
 
 
+# -------------------------------------------------- code signature builder
+
+def _cs_blob(magic, body):
+    return struct.pack(">II", magic, 8 + len(body)) + body
+
+
+def _code_directory(ident=b"com.example.app", team=b"ABCDE12345",
+                    hash_type=2, hash_size=32, flags=0x10302,
+                    n_code=3, n_special=2):
+    # version 0x20400 header: base 44 + scatter + team offset +
+    # spare3/codeLimit64 + exec segment triple = 88 bytes, then
+    # ident, team, special-slot hashes, code-slot hashes.
+    ident_off = 88
+    team_off = ident_off + len(ident) + 1
+    hash_off = team_off + len(team) + 1 + n_special * hash_size
+    total = hash_off + n_code * hash_size
+    blob = bytearray(total)
+    struct.pack_into(">IIIIIIIII", blob, 0, 0xFADE0C02, total,
+                     0x20400, flags, hash_off, ident_off, n_special,
+                     n_code, 0x8000)
+    struct.pack_into(">BBBB", blob, 36, hash_size, hash_type, 0, 14)
+    struct.pack_into(">I", blob, 48, team_off)
+    struct.pack_into(">Q", blob, 80, 1)  # exec seg flags: main binary
+    blob[ident_off:ident_off + len(ident)] = ident
+    blob[team_off:team_off + len(team)] = team
+    return bytes(blob)
+
+
+def make_signed_macho(flags=0x10302):
+    entitlements = plistlib.dumps({
+        "application-identifier": "ABCDE12345.com.example.app",
+        "com.apple.developer.team-identifier": "ABCDE12345",
+        "get-task-allow": True,
+        "keychain-access-groups": ["ABCDE12345.com.example.app"],
+    })
+    blobs = [
+        (0, _code_directory(flags=flags)),
+        (2, _cs_blob(0xFADE0C01,
+                     b"\x00\x00\x00\x06com.example.app\x00"
+                     b"anchor apple generic\x00")),
+        (5, _cs_blob(0xFADE7171, entitlements)),
+        (7, _cs_blob(0xFADE7172, b"\x30\x0c\x02\x01\x01\x04\x07"
+                                 b"derjunk")),
+        (0x1000, _code_directory(hash_type=1, hash_size=20,
+                                 flags=0x2)),
+        (0x10000, _cs_blob(0xFADE0B01,
+                           b"\x30\x82\x01\x00" + bytes.fromhex(
+                               "06092a864886f70d010702") + b"cmsjunk")),
+    ]
+    index_size = 12 + 8 * len(blobs)
+    offsets, pos = [], index_size
+    for _slot, blob in blobs:
+        offsets.append(pos)
+        pos += len(blob)
+    superblob = struct.pack(">III", 0xFADE0CC0, pos, len(blobs))
+    superblob += b"".join(struct.pack(">II", slot, off)
+                           for (slot, _b), off in zip(blobs, offsets))
+    superblob += b"".join(b for _s, b in blobs)
+
+    seg = struct.pack("<II16sQQQQIIII", 0x19, 72, b"__TEXT", 0,
+                      0x4000, 0, 0x4000, 7, 5, 0, 0)
+    sig_off = 0x400
+    sig_cmd = struct.pack("<IIII", 0x1D, 16, sig_off, len(superblob))
+    cmds = seg + sig_cmd
+    header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2,
+                         2, len(cmds), 0x200085, 0)
+    blob = bytearray(sig_off + len(superblob))
+    blob[0:32] = header
+    blob[32:32 + len(cmds)] = cmds
+    blob[sig_off:] = superblob
+    return bytes(blob)
+
+
+class CodeSignatureTest(unittest.TestCase):
+    def test_signed_macho(self):
+        info = parse_macho(make_signed_macho(), name="Test")
+        self.assertIn("LC_CODE_SIGNATURE", info["load_commands"])
+        sig = info["code_signature"]
+        self.assertTrue(sig["present"])
+        self.assertFalse(sig["verified"])
+        self.assertTrue(sig["adhoc"])
+        self.assertEqual(sig["blob_count"], 6)
+        cd = sig["code_directory"]
+        self.assertEqual(cd["ident"], "com.example.app")
+        self.assertEqual(cd["team_id"], "ABCDE12345")
+        self.assertEqual(cd["hash_type_name"], "sha256")
+        self.assertEqual(cd["hash_size"], 32)
+        self.assertEqual(cd["page_size"], 16384)
+        self.assertEqual(cd["n_code_slots"], 3)
+        self.assertEqual(cd["n_special_slots"], 2)
+        self.assertIn("adhoc", cd["flag_names"])
+        self.assertIn("runtime", cd["flag_names"])
+        self.assertTrue(cd["runtime"])
+        alt = sig["alternate_code_directories"]
+        self.assertEqual(len(alt), 1)
+        self.assertEqual(alt[0]["hash_type_name"], "sha1")
+        ent = sig["entitlements"]
+        self.assertEqual(ent["application-identifier"],
+                         "ABCDE12345.com.example.app")
+        self.assertTrue(ent["get-task-allow"])
+        self.assertEqual(ent["keychain-access-groups"],
+                         ["ABCDE12345.com.example.app"])
+        self.assertEqual(sig["entitlements_format"], "xml+der")
+        self.assertIn("get-task-allow", sig["entitlements_keys"])
+        self.assertTrue(sig["der_entitlements"]["present"])
+        self.assertFalse(sig["der_entitlements"]["parsed"])
+        self.assertTrue(sig["requirements"]["present"])
+        self.assertIn("com.example.app",
+                      sig["requirements"]["strings"])
+        self.assertTrue(sig["cms_signature"]["present"])
+        self.assertTrue(sig["cms_signature"]["looks_like_pkcs7"])
+        self.assertEqual(sig["warnings"], [])
+
+    def test_not_adhoc(self):
+        sig = parse_macho(make_signed_macho(flags=0x10000))[
+            "code_signature"]
+        self.assertFalse(sig["adhoc"])
+        self.assertNotIn("adhoc", sig["code_directory"]["flag_names"])
+
+    def test_unsigned_macho(self):
+        sig = parse_macho(make_macho64())["code_signature"]
+        self.assertFalse(sig["present"])
+        self.assertFalse(sig["verified"])
+        self.assertIsNone(sig["code_directory"])
+
+    def test_malformed_signature_never_crashes(self):
+        blob = bytearray(make_signed_macho())
+        blob[0x400:0x404] = b"junk"  # superblob magic gone
+        sig = parse_macho(bytes(blob))["code_signature"]
+        self.assertTrue(sig["present"])
+        self.assertTrue(sig["warnings"])
+        blob = bytearray(make_signed_macho())
+        # LC_CODE_SIGNATURE dataoff way outside the file
+        struct.pack_into("<I", blob, 32 + 72 + 8, 0x7FFFFFFF)
+        sig = parse_macho(bytes(blob))["code_signature"]
+        self.assertTrue(sig["present"])
+        self.assertTrue(sig["warnings"])
+
+    def test_ipa_carries_signature_summary(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Payload/Test.app/Info.plist",
+                        plistlib.dumps({
+                            "CFBundleIdentifier": "com.example.app",
+                            "CFBundleExecutable": "Test"}))
+            zf.writestr("Payload/Test.app/Test", make_signed_macho())
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "test.ipa"
+            p.write_bytes(buf.getvalue())
+            info = inspect_ipa(p)
+        sig = info["macho"]["code_signature"]
+        self.assertTrue(sig["present"])
+        self.assertTrue(sig["adhoc"])
+        self.assertEqual(sig["team_id"], "ABCDE12345")
+        self.assertEqual(sig["hash_type_name"], "sha256")
+        self.assertIn("get-task-allow", sig["entitlements_keys"])
+        self.assertTrue(sig["cms_present"])
+        self.assertFalse(sig["verified"])
+
+
 # --------------------------------------------------------------- pe builder
 
 def make_pe():

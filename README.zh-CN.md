@@ -117,7 +117,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 293 个，
+测试：`python3 -m unittest discover -s tests` —— 298 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -132,7 +132,7 @@ matryoshka native app.apk --pattern https://   # .so 里的字符串
 matryoshka resources app.apk       # resources.arsc 包/类型/条目
 matryoshka binary libfoo.so        # ELF。Mach-O 和 PE 按 magic 认
 matryoshka binary app.exe
-matryoshka ipa app.ipa             # bundle id、mach-o、framework、provisioning
+matryoshka ipa app.ipa             # bundle id、mach-o + 代码签名、framework、provisioning
 matryoshka pcap capture.pcap       # 深度：流、tcp 重组、tls、h2、dns 隧道分
 matryoshka pcap capture.pcap --shallow   # 旧的只计数摘要
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
@@ -175,6 +175,15 @@ bindtextdomain("coreutils", "/usr/share/locale")，不是两个
 十六进制数。指向长字符串中间的后缀引用和空字符串，靠
 回读输出里剩下的确切地址抓，那是个带形状检查的猜测，
 一个恰好指向字符串字节的普通整数也会被变成字面量。
+
+mach-o 代码签名也打开了，binary 和 ipa 都有：
+LC_CODE_SIGNATURE superblob、code directory（ident、team
+id、hash 类型、页大小、code/special slot 数、adhoc 和
+runtime 标志）、alternate code directory、entitlements
+plist 的真 key/value（get-task-allow 那些，der
+entitlements 只识别标注、不解码）、requirements 里的
+字符串，还有 cms 签名 blob 在不在。只解析。hash 不重算，
+cms 链不验，所以 present 只代表在，不代表可信。
 
 `--cfg` 把你要的窗口切成基本块：leader 是分支/调用目标和
 分支或 ret 后面紧跟的那条，边标 fallthrough / branch / call，

@@ -129,7 +129,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 293 tests,
+tests: `python3 -m unittest discover -s tests` — 298 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -144,7 +144,7 @@ matryoshka native app.apk --pattern https://   # strings in the .so files
 matryoshka resources app.apk       # resources.arsc packages/types/entries
 matryoshka binary libfoo.so        # ELF. also Mach-O and PE by magic
 matryoshka binary app.exe
-matryoshka ipa app.ipa             # bundle id, mach-o, frameworks, provisioning
+matryoshka ipa app.ipa             # bundle id, mach-o + code signature, frameworks, provisioning
 matryoshka pcap capture.pcap       # deep: flows, tcp reassembly, tls, h2, dns tunnel scores
 matryoshka pcap capture.pcap --shallow   # old counts-only summary
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
@@ -192,6 +192,16 @@ numbers. suffix references into a longer string and the empty
 string get caught by reading at the exact address left in the
 output, which is a shape-checked guess, a plain integer that
 points at string bytes would turn into a literal too.
+
+mach-o code signatures get opened too, binary and ipa both:
+the LC_CODE_SIGNATURE superblob, code directory (ident, team
+id, hash type, page size, code/special slot counts, adhoc and
+runtime flags), alternate code directories, entitlements
+plist as actual key/values (get-task-allow and friends, der
+entitlements recognised and labelled, not decoded),
+requirements strings, and whether a cms signature blob is in
+there. parsed only. hashes are not recomputed, the cms chain
+is not checked, so present means present, not trusted.
 
 `--cfg` splits the window you asked for into basic blocks:
 leaders are branch/call targets and whatever sits right after

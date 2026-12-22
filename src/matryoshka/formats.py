@@ -1593,6 +1593,239 @@ _LC_NAMES = {
 }
 _DYLIB_CMDS = {0xC, 0xD, 0x18, 0x1F, 0x20, 0x23}  # load/id/weak/reexport...
 
+# code signature superblob. all big-endian, whatever the mach-o
+# itself is. parsed, never verified: no hash recomputation, no
+# cert chain, no cms signature check. a present signature here
+# means "these bytes are in the file", not "apple trusts this".
+_CS_SUPERBLOB = 0xFADE0CC0
+_CS_BLOB_NAMES = {
+    0xFADE0C00: "requirement", 0xFADE0C01: "requirements",
+    0xFADE0C02: "code_directory", 0xFADE0CC0: "superblob",
+    0xFADE0CC1: "detached_signature", 0xFADE0B01: "cms_signature",
+    0xFADE7171: "entitlements", 0xFADE7172: "der_entitlements",
+    0xFADE8181: "launch_constraint", 0xFADE8182: "launch_constraint",
+    0xFADE8183: "launch_constraint", 0xFADE8184: "library_constraint",
+}
+_CS_SLOT_NAMES = {
+    0: "code_directory", 1: "info", 2: "requirements",
+    3: "resource_dir", 4: "application_specific",
+    5: "entitlements", 7: "der_entitlements",
+    8: "launch_constraint_self", 9: "launch_constraint_parent",
+    10: "launch_constraint_responsible", 11: "library_constraint",
+    0x10000: "cms_signature", 0x10001: "identification",
+    0x10002: "ticket",
+}
+_CS_HASH_TYPES = {1: "sha1", 2: "sha256", 3: "sha256_truncated",
+                  4: "sha384", 5: "sha512"}
+_CS_FLAGS = {
+    0x1: "valid", 0x2: "adhoc", 0x4: "get_task_allow",
+    0x8: "installer", 0x10: "forced_lv", 0x20: "invalid_allowed",
+    0x100: "hard", 0x200: "kill", 0x400: "check_expiration",
+    0x800: "restrict", 0x1000: "enforcement", 0x2000: "require_lv",
+    0x4000: "entitlements_validated", 0x8000: "nvram_unrestricted",
+    0x10000: "runtime", 0x20000: "linker_signed",
+    0x10000000: "exec_set_hard", 0x20000000: "exec_set_kill",
+    0x40000000: "exec_set_enforcement",
+    0x80000000: "exec_inherit_sip",
+}
+# pkcs7 signedData oid, der encoded, as it sits in a cms blob
+_PKCS7_SIGNED_DATA_OID = bytes.fromhex("06092a864886f70d010702")
+
+
+def _plist_jsonable(value, depth=0):
+    """entitlement values as plain json shapes, capped"""
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if depth > 6:
+        return "..."
+    if isinstance(value, (list, tuple)):
+        return [_plist_jsonable(v, depth + 1) for v in value[:100]]
+    if isinstance(value, dict):
+        return {str(k): _plist_jsonable(v, depth + 1)
+                for k, v in list(value.items())[:200]}
+    if isinstance(value, (bytes, bytearray)):
+        return {"data_bytes": len(value)}
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _parse_code_directory(blob, off, size, warnings):
+    """one code directory blob -> summary dict or None.
+    header fields are version-gated, read only what the
+    version says is there and what fits in the blob."""
+    if size < 44 or off + 44 > len(blob):
+        warnings.append("code directory truncated")
+        return None
+    (magic, length, version, flags, hash_off, ident_off,
+     n_special, n_code, code_limit) = struct.unpack_from(
+        ">IIIIIIIII", blob, off)
+    hash_size, hash_type, platform, page_log2 = struct.unpack_from(
+        ">BBBB", blob, off + 36)
+    end = min(len(blob), off + max(length, 44), off + size)
+    out = {
+        "version": f"{version:#x}" if version else version,
+        "version_raw": version,
+        "flags": flags,
+        "flag_names": [name for bit, name in sorted(_CS_FLAGS.items())
+                       if flags & bit],
+        "adhoc": bool(flags & 0x2),
+        "runtime": bool(flags & 0x10000),
+        "hash_type": hash_type,
+        "hash_type_name": _CS_HASH_TYPES.get(
+            hash_type, f"hash-type-{hash_type}"),
+        "hash_size": hash_size,
+        "page_size": (1 << page_log2) if page_log2 < 31 else None,
+        "n_code_slots": n_code,
+        "n_special_slots": n_special,
+        "code_limit": code_limit,
+        "platform": platform,
+        "ident": None,
+        "team_id": None,
+    }
+    if ident_off and off + ident_off < end:
+        out["ident"] = _cstr(blob, off + ident_off, end)
+    # team id offset only exists from version 0x20200, and sits
+    # after the scatter offset word from 0x20100
+    if version >= 0x20200 and off + 52 <= end:
+        team_off, = struct.unpack_from(">I", blob, off + 48)
+        if team_off and off + team_off < end:
+            out["team_id"] = _cstr(blob, off + team_off, end)
+    if version >= 0x20400 and off + 88 <= end:
+        exec_flags, = struct.unpack_from(">Q", blob, off + 80)
+        out["exec_seg_flags"] = exec_flags
+    # hash slots: special slots sit before hash_off, code slots
+    # after it. count what actually fits, a lying n_code_slots
+    # is worth saying out loud.
+    if hash_size and hash_off:
+        fits = max(0, (end - (off + hash_off)) // hash_size)
+        if fits < n_code:
+            warnings.append(
+                f"code directory claims {n_code} code slots, "
+                f"only {fits} hashes fit in the blob")
+    return out
+
+
+def _parse_code_signature(blob, dataoff, datasize):
+    """LC_CODE_SIGNATURE payload -> summary. present=False when
+    there is no load command at all (caller passes None)."""
+    out = {
+        "present": True,
+        "verified": False,
+        "note": "parsed only, signature not verified",
+        "offset": dataoff,
+        "size": datasize,
+        "adhoc": None,
+        "blob_count": 0,
+        "blobs": [],
+        "code_directory": None,
+        "alternate_code_directories": [],
+        "entitlements": None,
+        "entitlements_format": None,
+        "entitlements_keys": [],
+        "der_entitlements": {"present": False, "size": 0,
+                             "parsed": False},
+        "requirements": {"present": False, "size": 0, "strings": []},
+        "cms_signature": {"present": False, "size": 0,
+                          "looks_like_pkcs7": False},
+        "warnings": [],
+    }
+    warnings = out["warnings"]
+    if dataoff is None or datasize is None or datasize < 12 \
+            or dataoff < 0 or dataoff + 12 > len(blob):
+        warnings.append("LC_CODE_SIGNATURE points outside the file")
+        return out
+    end = min(len(blob), dataoff + datasize)
+    magic, length, count = struct.unpack_from(">III", blob, dataoff)
+    if magic != _CS_SUPERBLOB:
+        warnings.append(
+            f"code signature magic {magic:#x} is not a superblob")
+        return out
+    if length > datasize:
+        warnings.append("superblob length exceeds LC_CODE_SIGNATURE "
+                        "size, reading what fits")
+    if count > 256:
+        warnings.append(f"superblob blob count {count} capped")
+        count = 256
+    out["blob_count"] = count
+    ent_formats = []
+    for i in range(count):
+        pos = dataoff + 12 + i * 8
+        if pos + 8 > end:
+            warnings.append("superblob index truncated")
+            break
+        slot, rel = struct.unpack_from(">II", blob, pos)
+        slot_name = _CS_SLOT_NAMES.get(slot)
+        if slot_name is None and 0x1000 <= slot < 0x10000:
+            slot_name = "alternate_code_directory"
+        entry = {"slot": slot, "slot_name": slot_name or f"slot-{slot}",
+                 "offset": dataoff + rel, "size": None,
+                 "magic": None, "magic_name": None}
+        out["blobs"].append(entry)
+        at = dataoff + rel
+        if rel < 12 or at + 8 > end:
+            warnings.append(f"blob slot {slot} points outside "
+                            "the superblob")
+            continue
+        bmagic, blen = struct.unpack_from(">II", blob, at)
+        entry["magic"] = bmagic
+        entry["magic_name"] = _CS_BLOB_NAMES.get(
+            bmagic, f"magic-{bmagic:#x}")
+        if blen < 8 or at + blen > end:
+            warnings.append(f"blob slot {slot} length {blen} "
+                            "does not fit, clamped")
+            blen = max(8, end - at)
+        entry["size"] = blen
+        body = blob[at + 8:at + blen]
+        if bmagic == 0xFADE0C02 or slot == 0 or \
+                entry["slot_name"] == "alternate_code_directory":
+            cd = _parse_code_directory(blob, at, blen, warnings)
+            if cd is not None:
+                if slot == 0 and out["code_directory"] is None:
+                    out["code_directory"] = cd
+                else:
+                    out["alternate_code_directories"].append(cd)
+        elif bmagic == 0xFADE7171 or slot == 5:
+            ent_formats.append("xml")
+            data = _plist_info(body)
+            if data is None:
+                # some signers pad the xml, find the plist inside
+                start = body.find(b"<?xml")
+                stop = body.rfind(b"</plist>")
+                if start >= 0 and stop > start:
+                    data = _plist_info(body[start:stop + 8])
+            if data is None:
+                warnings.append("entitlements blob is not a "
+                                "readable xml plist")
+            else:
+                out["entitlements"] = _plist_jsonable(data)
+                out["entitlements_keys"] = sorted(data.keys())
+        elif bmagic == 0xFADE7172 or slot == 7:
+            ent_formats.append("der")
+            out["der_entitlements"] = {
+                "present": True, "size": blen, "parsed": False,
+                "note": "der entitlements recognised, not decoded",
+            }
+        elif bmagic in (0xFADE0C00, 0xFADE0C01) or slot == 2:
+            out["requirements"] = {
+                "present": True, "size": blen,
+                "strings": elf_strings(body, min_len=4, limit=20),
+            }
+        elif bmagic == 0xFADE0B01 or slot == 0x10000:
+            out["cms_signature"] = {
+                "present": True, "size": blen,
+                "looks_like_pkcs7": bool(
+                    body[:1] == b"\x30"
+                    and _PKCS7_SIGNED_DATA_OID in body),
+            }
+    if ent_formats:
+        out["entitlements_format"] = "+".join(
+            dict.fromkeys(ent_formats))
+    cd = out["code_directory"]
+    if cd is not None:
+        out["adhoc"] = cd["adhoc"]
+    return out
+
 
 def parse_macho(blob, name="binary"):
     blob = _check_blob(blob)
@@ -1619,6 +1852,7 @@ def parse_macho(blob, name="binary"):
     segments, sections, dylibs, rpaths, commands = [], [], [], [], []
     install_name = uuid = entry = None
     encrypted = None
+    code_sig_cmd = None  # (dataoff, datasize) from LC_CODE_SIGNATURE
     symbols = []
     pos = hdr
     cmds_end = min(len(blob), hdr + sizeofcmds) if sizeofcmds else len(blob)
@@ -1668,6 +1902,8 @@ def parse_macho(blob, name="binary"):
         elif base_cmd in (0x21, 0x2C) and pos + 20 <= end:
             cryptid, = struct.unpack_from(pre + "I", blob, pos + 16)
             encrypted = bool(cryptid)
+        elif base_cmd == 0x1D and pos + 16 <= end:  # code signature
+            code_sig_cmd = struct.unpack_from(pre + "II", blob, pos + 8)
         elif base_cmd == 0x2 and pos + 24 <= end:  # symtab
             symoff, nsyms, stroff, strsize = struct.unpack_from(
                 pre + "IIII", blob, pos + 8)
@@ -1701,6 +1937,16 @@ def parse_macho(blob, name="binary"):
         "uuid": uuid,
         "entry": entry,
         "encrypted": encrypted,
+        "code_signature": _parse_code_signature(blob, *code_sig_cmd)
+        if code_sig_cmd else {
+            "present": False, "verified": False,
+            "note": "no LC_CODE_SIGNATURE, unsigned or stripped",
+            "adhoc": None, "entitlements": None,
+            "entitlements_keys": [], "code_directory": None,
+            "cms_signature": {"present": False, "size": 0,
+                              "looks_like_pkcs7": False},
+            "warnings": [],
+        },
         "symbols": symbols,
         "symbol_count": len(symbols),
         "exports": exports,
@@ -1852,6 +2098,7 @@ def _parse_fat(blob, name):
         "uuid": first["uuid"],
         "entry": first["entry"],
         "encrypted": first["encrypted"],
+        "code_signature": first.get("code_signature"),
         "symbols": first["symbols"],
         "symbol_count": sum(s["symbol_count"] for s in slices),
         "exports": exports,
@@ -2063,6 +2310,27 @@ def _plist_info(blob):
     return data if isinstance(data, dict) else None
 
 
+def _code_signature_summary(sig):
+    """compact code signature for ipa/framework listings, the
+    full entitlements stay in parse_macho / analyze_binary"""
+    if not sig:
+        return {"present": False, "verified": False}
+    cd = sig.get("code_directory") or {}
+    return {
+        "present": sig.get("present", False),
+        "verified": False,
+        "adhoc": sig.get("adhoc"),
+        "ident": cd.get("ident"),
+        "team_id": cd.get("team_id"),
+        "hash_type_name": cd.get("hash_type_name"),
+        "entitlements_format": sig.get("entitlements_format"),
+        "entitlements_keys": sig.get("entitlements_keys", []),
+        "cms_present": (sig.get("cms_signature") or {}).get(
+            "present", False),
+        "warnings": sig.get("warnings", []),
+    }
+
+
 def _macho_summary(blob, path):
     try:
         parsed = parse_macho(blob, name=Path(path).name)
@@ -2081,6 +2349,8 @@ def _macho_summary(blob, path):
         "exports_count": len(parsed["exports"]),
         "imports_count": len(parsed["imports"]),
         "install_name": parsed["install_name"],
+        "code_signature": _code_signature_summary(
+            parsed.get("code_signature")),
     }
 
 
