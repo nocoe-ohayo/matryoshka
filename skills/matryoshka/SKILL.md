@@ -1,6 +1,6 @@
 ---
 name: matryoshka
-description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle/.asar to audit or look inside and no heavy toolchain is installed. CLI + 26-tool MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle/.asar to audit or look inside and no heavy toolchain is installed. CLI + 27-tool MCP server.
 ---
 
 # matryoshka
@@ -141,6 +141,7 @@ matryoshka funcs lib.so           # native functions, callers/callees, string xr
 matryoshka unpack firmware.bin    # recursive unpack + embedded carving, hard limits
 matryoshka wasm module.wasm        # host imports/exports, names, producers, data urls
 matryoshka asar app.asar           # electron: integrity check, webPreferences, ipc channels
+matryoshka diff old.apk new.apk    # version diff: new perms/exported/tainted paths/hosts, changed methods
 ```
 
 all take --json. aab is a normal analysis target too.
@@ -153,8 +154,15 @@ webPreferences values are reported unresolved, and a missing
 setting is not flagged because electron defaults changed
 across versions. say those limits out loud, same as
 reflection blind spots.
+diff: read findings first (new tainted paths, loud
+permissions, became-exported, debuggable, new hosts/native
+libs). method changed = bytecode differs; same_shape = only
+registers/literals moved, usually a recompile, deprioritize.
+possible renames are unique-shape guesses. obfuscated builds:
+added/removed is mostly noise, quote the similarity numbers.
+aab permissions are a labelled heuristic string scan.
 mcp has matching tools: target_info, manifest_info, resources,
 list_native_libs, analyze_native, native_strings, endpoints,
 analyze_binary, analyze_ipa, analyze_pcap, analyze_js,
 disassemble, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar (26 total).
+analyze_asar, diff_targets (27 total).

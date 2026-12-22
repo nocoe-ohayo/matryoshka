@@ -851,6 +851,204 @@ _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "asar")
 
 
+def _render_diff(data, limit=100):
+    lines = [f"{_clean(data['old']['path'])} -> "
+             f"{_clean(data['new']['path'])}"]
+    man = data.get("manifest") or {}
+    if man:
+        pkg = man.get("package") or {}
+        ver = man.get("version_name") or {}
+        code = man.get("version_code") or {}
+        lines.append(
+            f"package {_clean(pkg.get('old'))} -> "
+            f"{_clean(pkg.get('new'))}  version "
+            f"{_clean(ver.get('old'))} ({_clean(code.get('old'))})"
+            f" -> {_clean(ver.get('new'))} "
+            f"({_clean(code.get('new'))})")
+    s = data["summary"]
+    lines.append(
+        "  ".join(f"{k} {v['old']}->{v['new']}"
+                  for k, v in s.items()
+                  if k in ("classes", "methods", "strings",
+                           "exported", "tainted_paths",
+                           "native_libs")))
+    sim = data["similarity"]
+    lines.append(
+        f"similarity: classes {sim['classes_jaccard']}, "
+        f"methods {sim['methods_jaccard']}, strings "
+        f"{sim['strings_jaccard']}, common methods unchanged "
+        f"{sim['common_methods_unchanged_pct']}% "
+        f"(same shape {sim['common_methods_same_shape_pct']}%)")
+    for side in ("old", "new"):
+        for w in data[side]["warnings"]:
+            lines.append(f"warning ({side}): {_clean(w)}")
+    if data["findings"]:
+        lines.append("")
+        lines.append("look here first:")
+        for f in data["findings"][:limit]:
+            lines.append(f"  [{_clean(f['severity'])}] "
+                         f"{_clean(f['kind'])}: "
+                         f"{_clean(f['detail'])}")
+    else:
+        lines.append("")
+        lines.append("nothing loud: no new tainted paths, "
+                     "permissions, exported components, hosts "
+                     "or native libs")
+
+    def section(title, rows, total, fmt):
+        if not total:
+            return
+        lines.append("")
+        lines.append(f"{title} ({total}):")
+        for row in rows[:limit]:
+            lines.append("  " + fmt(row))
+        if total > min(limit, len(rows)):
+            lines.append(f"  ... and {total - min(limit, len(rows))}"
+                         " more, --json/--limit for all")
+
+    if man:
+        section("new permissions",
+                man["permissions"]["added"],
+                man["permissions"]["added_total"], _clean)
+        section("removed permissions",
+                man["permissions"]["removed"],
+                man["permissions"]["removed_total"], _clean)
+        comps = man.get("components")
+        if comps:
+            section(
+                "new components", comps["added"],
+                comps["added_total"],
+                lambda c: f"{_clean(c['tag'])} {_clean(c['name'])}"
+                          + (" [exported]" if c["exported"]
+                             else ""))
+            section(
+                "changed components", comps["changed"],
+                comps["changed_total"],
+                lambda c: f"{_clean(c['tag'])} {_clean(c['name'])}"
+                          f" {_clean(c['changed'])}")
+        if man.get("application_changed"):
+            lines.append("")
+            lines.append("application flags changed: "
+                         + _clean(man["application_changed"]))
+    p = data["paths"]
+    section("new paths", p["new"], p["new_total"],
+            lambda r: f"[{r['severity']}] "
+                      f"{'TAINTED' if r['tainted'] else 'reachable'}"
+                      f" {r['category']}: {_clean(r['entry'])}"
+                      f" -> {_clean(r['sink'])}")
+    section("paths that became tainted", p["escalated"],
+            p["escalated_total"],
+            lambda r: f"[{r['severity']}] {_clean(r['entry'])}"
+                      f" -> {_clean(r['sink'])}")
+    section("removed paths", p["removed"], p["removed_total"],
+            lambda r: f"[{r['severity']}] {_clean(r['entry'])}"
+                      f" -> {_clean(r['sink'])}")
+    m = data["methods"]
+    lines.append("")
+    lines.append(
+        f"methods: +{m['added_total']} -{m['removed_total']}, "
+        f"{m['common']} common, {m['unchanged']} unchanged, "
+        f"{m['changed_total']} changed "
+        f"({m['changed_same_shape']} same shape, operands/"
+        f"registers only), {m['possible_renames_total']} "
+        "possible renames")
+    section("possible renames/moves", m["possible_renames"],
+            m["possible_renames_total"],
+            lambda r: f"{_clean(r['old'])} -> {_clean(r['new'])}")
+    section("changed methods (real rewrites first)",
+            sorted(m["changed"],
+                   key=lambda r: (r["same_shape"], r["method"])),
+            m["changed_total"],
+            lambda r: f"{_clean(r['method'])}{_clean(r['proto'])}"
+                      f" insns {r['insns_old']}->{r['insns_new']}"
+                      + (" same-shape" if r["same_shape"] else ""))
+    c = data["classes"]
+    section("new classes", c["added"], c["added_total"], _clean)
+    section("removed classes", c["removed"], c["removed_total"],
+            _clean)
+    st = data["strings"]
+    inter = st["added_interesting"]
+    section("new hosts", inter["hosts"], inter["hosts_total"],
+            _clean)
+    section("new urls", inter["urls"], inter["urls_total"],
+            _clean)
+    lines.append("")
+    lines.append(f"strings: +{st['added_total']} "
+                 f"-{st['removed_total']}, {st['common']} common")
+    nat = data["native"]
+    section("new native libs", nat["added"], nat["added_total"],
+            _clean)
+    section("changed native libs", nat["changed"],
+            nat["changed_total"],
+            lambda r: f"{_clean(r['path'])} "
+                      f"{r['size_old']}->{r['size_new']}b "
+                      f"exports +{len(r['exports_added'])}"
+                      f"/-{len(r['exports_removed'])}")
+    f = data["files"]
+    if f["added_total"] or f["removed_total"] or f["changed_total"]:
+        lines.append("")
+        lines.append(f"files: +{f['added_total']} "
+                     f"-{f['removed_total']}, "
+                     f"{f['changed_total']} changed "
+                     f"{_clean(f['changed_by_kind'])}, "
+                     f"{f['unchanged']} unchanged")
+    lines.append("")
+    lines.append("changed = bytecode differs; same-shape means "
+                 "only registers/literals moved. renames are "
+                 "guesses. a new path is a reading order, "
+                 "not proof.")
+    return "\n".join(lines)
+
+
+def _diff_main(argv):
+    ap = argparse.ArgumentParser(
+        prog="matryoshka diff",
+        description="old vs new apk/dex: new permissions, "
+                    "exported components, tainted paths, "
+                    "hosts, native libs, changed methods")
+    ap.add_argument("old", help="old apk/aab/dex/dir")
+    ap.add_argument("new", help="new apk/aab/dex/dir")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--limit", type=int, default=100,
+                    help="max rows per section (default 100)")
+    ap.add_argument("--fail-on-new", choices=list(SEVERITY_RANK),
+                    metavar="SEV",
+                    help="exit 2 if a new/escalated tainted path "
+                         "is at/above this severity, for ci")
+    args = ap.parse_args(argv)
+    if args.limit < 0:
+        ap.error("--limit must be >= 0")
+    try:
+        from .diff import diff_targets
+        data = diff_targets(args.old, args.new,
+                            limit=args.limit or 100)
+    except (DexError, OSError) as e:
+        print(f"matryoshka: {_clean(e)}", file=sys.stderr)
+        return 1
+    try:
+        if args.json:
+            print(json.dumps(data, indent=2, ensure_ascii=False,
+                             default=str))
+        else:
+            print(_render_diff(data, args.limit or 100))
+    except BrokenPipeError:
+        return 0
+    if args.fail_on_new:
+        floor = SEVERITY_RANK[args.fail_on_new]
+        rows = data["paths"]["new"] + data["paths"]["escalated"]
+        # totals can exceed the capped lists; findings carry
+        # every new tainted path, check those instead
+        loud = [f for f in data["findings"]
+                if f["kind"] in ("new tainted path",
+                                 "path became tainted")
+                and SEVERITY_RANK.get(f["severity"], 0) >= floor]
+        if loud or any(r["tainted"] and
+                       SEVERITY_RANK.get(r["severity"], 0) >= floor
+                       for r in rows):
+            return 2
+    return 0
+
+
 def _render_disasm(data):
     lines = [f"{_clean(data.get('name'))}  {_clean(data.get('arch'))}"]
     if data.get("symbol"):
@@ -1265,6 +1463,8 @@ def main(argv=None):
         return serve()
     if argv and argv[0] in _BROWSE_COMMANDS:
         return _browse_main(argv[0], argv[1:])
+    if argv and argv[0] == "diff":
+        return _diff_main(argv[1:])
     if argv and argv[0] in _FORMAT_COMMANDS:
         return _format_main(argv[0], argv[1:])
     # bare non-android target: sniff extension, route to formats
@@ -1284,7 +1484,8 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar target; matryoshka mcp runs "
+               "disasm|funcs|unpack|wasm|asar target; matryoshka diff "
+               "old.apk new.apk compares versions; matryoshka mcp runs "
                "the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
     fmt = ap.add_mutually_exclusive_group()

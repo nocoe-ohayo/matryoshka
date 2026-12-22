@@ -319,6 +319,27 @@ TOOLS = [
         "calls, key-shaped secrets (redacted), and bundle "
         "structure hints. For the web half of a hybrid app.",
         {"path": _PATH}),
+    _tool(
+        "diff_targets",
+        "Compare two versions of an apk/aab/dex (old_path vs "
+        "new_path): new/removed permissions, exported "
+        "components and deep links, application flags, "
+        "classes/methods/fields added/removed/changed (bytecode "
+        "hash, plus same-shape = only registers/literals moved), "
+        "possible renames from unique shape matches, new/gone/"
+        "escalated entry->sink taint paths, added strings with "
+        "urls/hosts/secret-shaped ones redacted, zip entries by "
+        "sha256 and native lib export/import changes, plus "
+        "similarity scores. Findings list is the read-first "
+        "order. Obfuscated builds rename everything, then "
+        "added/removed is mostly noise and similarity says so; "
+        "a new tainted path is not proof of exploitability.",
+        {"old_path": {"type": "string",
+                      "description": "old apk/aab/dex/dir"},
+         "new_path": {"type": "string",
+                      "description": "new apk/aab/dex/dir"},
+         "limit": _LIMIT},
+        required=("old_path", "new_path")),
 ]
 
 _BROWSE_TOOLS = ("list_classes", "list_methods", "search_strings",
@@ -807,6 +828,13 @@ def _format_tool(name, path, args):
 def _call(name, args):
     if not isinstance(args, dict):
         raise DexError("arguments must be an object")
+    if name == "diff_targets":
+        old_path, new_path = args.get("old_path"), args.get("new_path")
+        if not isinstance(old_path, str) or not old_path or \
+                not isinstance(new_path, str) or not new_path:
+            raise DexError("old_path and new_path required")
+        from .diff import diff_targets
+        return diff_targets(old_path, new_path, limit=_limit(args))
     path = args.get("path", "")
     if not isinstance(path, str) or not path:
         raise DexError("path required")

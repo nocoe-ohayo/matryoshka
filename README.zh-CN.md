@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-26 个工具：analyze_apk、tainted_paths、list_classes、
+27 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar。解析好的 apk 在调用之间缓存，后续很快。
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 174 个，
+测试：`python3 -m unittest discover -s tests` —— 191 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -138,6 +138,7 @@ matryoshka funcs libfoo.so         # native 函数：谁调用谁、碰了哪些
 matryoshka unpack firmware.bin     # 递归解包 + 嵌入文件雕刻
 matryoshka wasm module.wasm        # imports/exports、名字、producers、data 里的 url
 matryoshka asar app.asar           # electron：integrity、webPreferences、ipc
+matryoshka diff old.apk new.apk    # 两个版本之间变了啥
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -176,6 +177,21 @@ csp 和 webview 标签、密钥打码。扫之前注释和字符串先遮罩，
 注释掉的 nodeIntegration 不算。变量拼出来的值报
 non-literal，自己去看。没写的设置不报，默认值在 electron
 各版本翻过面，包里也没写它跑在哪个版本上。
+
+diff 是给更新日用的。两个 apk 进去，一份报告出来：新权限、
+变导出的组件、deep link 的 host、debuggable/cleartext 标志、
+类/方法/字段的增删、字符串里新 url/host/密钥形状的（打码）
+拎到前面、zip 条目按 sha256、native 库的导出/导入变化。
+方法算两个哈希：精确字节码，和 shape（opcode 序列 + 解析好
+的字符串/方法/字段/类型引用，寄存器和字面量不管），所以
+只是寄存器洗牌的重编译读出来是 same-shape，不是四万个方法
+全变了。入口 -> 危险 api 路径也比：新增、消失、或者昨天
+reachable 今天 tainted。删掉+新增且 shape 唯一对得上的方法
+列成 possible renames，possible 这个词是重点。`--fail-on-new
+high` 在出现新的污点路径时 exit 2，给 ci 用。混淆过的包
+什么都改名，那时增删大多是噪声，顶上的相似度数字会明说，
+不装。aab 的 manifest 是 protobuf，那边的权限是字符串扫描
+出来的，标了 heuristic。
 
 ## 和 rea 比，因为老有人问
 

@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-26 tools: analyze_apk, tainted_paths, list_classes,
+27 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar.
+analyze_asar, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 174 tests,
+tests: `python3 -m unittest discover -s tests` — 191 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -149,6 +149,7 @@ matryoshka funcs libfoo.so         # native functions: callers, callees, string 
 matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
 matryoshka wasm module.wasm        # imports/exports, names, producers, data urls
 matryoshka asar app.asar           # electron: integrity, webpreferences, ipc
+matryoshka diff old.apk new.apk    # what changed between versions
 ```
 
 aab works as a target for the normal path analysis too
@@ -212,6 +213,25 @@ from variables come back as non-literal, check by hand. a
 missing setting is not flagged, defaults flipped across
 electron versions and the archive doesn't say which one runs it.
 
+diff is for update day. two apks in, one report out: new
+permissions, components that became exported, deep-link hosts,
+debuggable/cleartext flags, classes/methods/fields added or
+removed, strings with new urls/hosts/secret-shaped ones pulled
+out front (redacted), zip entries by sha256, native libs with
+export/import changes. methods get two hashes: exact bytecode,
+and shape (opcode sequence + resolved string/method/field/type
+refs, registers and literals ignored), so a recompile that only
+shuffled registers reads as same-shape instead of 40k changed
+methods. entry -> sink paths are compared too: new, gone, or
+reachable-yesterday-tainted-today. removed+added methods with a
+unique identical shape get listed as possible renames, possible
+being the word. `--fail-on-new high` exits 2 when a new tainted
+path shows up, for ci. obfuscated builds rename everything and
+then added/removed is mostly noise, the similarity numbers at
+the top say so instead of pretending. aab manifests are
+protobuf, permissions there come from a string scan and are
+labelled heuristic.
+
 ## vs rea, since people ask
 
 rea is the big one. it drives real decompilers (hopper / ghidra /
@@ -237,7 +257,9 @@ what got captured, dns tunnel scores are heuristics, not proof.
 taint paths over-approximate, docs/benchmark.md has the
 precision/recall numbers. asar js scanning is masked regex, not
 an ast, and an integrity match only proves header and bytes
-agree with each other, not that either came from the vendor. malformed files are supposed to become
+agree with each other, not that either came from the vendor.
+diff renames are unique-shape guesses and a new path in a diff
+is the same reading-order claim as a path anywhere else. malformed files are supposed to become
 warnings or a clean error, never a traceback or a hang: the
 decoders and pcap parsers get fuzzed against mutated real
 samples, and what that found lives in tests as regressions.
