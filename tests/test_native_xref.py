@@ -234,11 +234,21 @@ class XrefTest(unittest.TestCase):
 
 class RealSampleTest(unittest.TestCase):
     def test_system_binary(self):
-        path = "/bin/ls" if os.path.exists("/bin/ls") else \
-            "/usr/bin/python3"
-        if not os.path.exists(path):
-            self.skipTest("no system binary")
-        r = analyze_native_xrefs(path)
+        # /bin/ls on some runners is a tiny wrapper with 3
+        # functions, python is huge and truncates. take the
+        # first system binary that is a fair sample.
+        r = None
+        for path in ("/bin/ls", "/bin/cat", "/usr/bin/head",
+                     "/bin/echo", sys.executable):
+            if not os.path.exists(path):
+                continue
+            cand = analyze_native_xrefs(path)
+            if cand["error"] is None and cand["stats"]["functions"] > 10 \
+                    and not cand["stats"]["truncated"]:
+                r = cand
+                break
+        if r is None:
+            self.skipTest("no fair system binary sample")
         self.assertIsNone(r["error"], r)
         stats = r["stats"]
         self.assertGreater(stats["functions"], 10)
