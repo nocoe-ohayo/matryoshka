@@ -916,6 +916,264 @@ class PeTest(unittest.TestCase):
                 parse_pe(blob)
 
 
+# ------------------------------------------- pe resources/cert builder
+
+def _version_node(key, value=b"", vtype=0, children=()):
+    # value is bytes for binary nodes, str for text nodes
+    if isinstance(value, str):
+        raw = value.encode("utf-16-le") + b"\x00\x00"
+        value_len = len(value) + 1
+    else:
+        raw = value
+        value_len = len(value)
+    body = struct.pack("<HHH", 0, value_len, vtype)
+    body += key.encode("utf-16-le") + b"\x00\x00"
+    body += b"\x00" * (-len(body) % 4)
+    body += raw
+    body += b"\x00" * (-len(body) % 4)
+    for child in children:
+        body += child
+        body += b"\x00" * (-len(body) % 4)
+    return struct.pack("<H", len(body)) + body[2:]
+
+
+def _make_version_info():
+    fixed = struct.pack("<IIIIII", 0xFEEF04BD, 0x10000,
+                        (1 << 16) | 2, (3 << 16) | 4,
+                        (5 << 16) | 6, (7 << 16) | 8) + bytes(28)
+    table = _version_node("040904b0", children=[
+        _version_node("CompanyName", "Example Corp", vtype=1),
+        _version_node("FileDescription", "Example App", vtype=1),
+        _version_node("ProductName", "Example", vtype=1),
+        _version_node("OriginalFilename", "example.exe", vtype=1),
+        _version_node("FileVersion", "1.2.3.4", vtype=1),
+    ])
+    return _version_node("VS_VERSION_INFO", fixed, children=[
+        _version_node("StringFileInfo", children=[table]),
+        _version_node("VarFileInfo", children=[
+            _version_node("Translation",
+                          struct.pack("<HH", 0x409, 0x4B0))]),
+    ])
+
+
+_MANIFEST_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.2.3.4" name="Example.App"/>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges>
+      <requestedExecutionLevel level="requireAdministrator"
+                               uiAccess="false"/>
+    </requestedPrivileges></security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings><dpiAware>true/pm</dpiAware></windowsSettings>
+  </application>
+</assembly>
+"""
+
+
+def make_pe_with_resources():
+    # tree: type -> name -> language -> data
+    leaves = {
+        "manifest": _MANIFEST_XML,
+        "version": _make_version_info(),
+        "rcdata": b"hello resource",
+    }
+    tree = [
+        (24, [(1, [(0x409, "manifest")])]),
+        (16, [(1, [(0x409, "version")])]),
+        (10, [("MYDATA", [(0, "rcdata")])]),
+    ]
+    rsrc_rva = 0x2000
+    # lay out directories first, then data entries, name strings,
+    # then the data itself. offsets are from the resource start.
+    dirs = []          # (entries, offset) in walk order
+    data_entry_at = {}
+    name_at = {}
+
+    def count_dirs(node):
+        dirs.append(node)
+        for _label, sub in node:
+            if isinstance(sub, list):
+                count_dirs(sub)
+    count_dirs(tree)
+    pos = 0
+    dir_offsets = {}
+    for node in dirs:
+        dir_offsets[id(node)] = pos
+        pos += 16 + 8 * len(node)
+    for key in leaves:
+        data_entry_at[key] = pos
+        pos += 16
+    for node in dirs:
+        for label, _sub in node:
+            if isinstance(label, str) and label not in name_at:
+                name_at[label] = pos
+                pos += 2 + 2 * len(label)
+    pos = (pos + 3) & ~3
+    data_at = {}
+    for key, blob in leaves.items():
+        data_at[key] = pos
+        pos += len(blob)
+        pos = (pos + 3) & ~3
+    rsrc = bytearray(pos)
+    for node in dirs:
+        at = dir_offsets[id(node)]
+        named = sum(1 for label, _ in node if isinstance(label, str))
+        struct.pack_into("<IIHHHH", rsrc, at, 0, 0, 0, 0, named,
+                         len(node) - named)
+        for i, (label, sub) in enumerate(node):
+            name_field = (0x80000000 | name_at[label]) \
+                if isinstance(label, str) else label
+            target = (0x80000000 | dir_offsets[id(sub)]) \
+                if isinstance(sub, list) else data_entry_at[sub]
+            struct.pack_into("<II", rsrc, at + 16 + i * 8,
+                             name_field, target)
+    for key, blob in leaves.items():
+        struct.pack_into("<IIII", rsrc, data_entry_at[key],
+                         rsrc_rva + data_at[key], len(blob), 0, 0)
+        rsrc[data_at[key]:data_at[key] + len(blob)] = blob
+    for label, at in name_at.items():
+        struct.pack_into("<H", rsrc, at, len(label))
+        rsrc[at + 2:at + 2 + 2 * len(label)] = \
+            label.encode("utf-16-le")
+
+    # certificate table after the sections, file offset not rva
+    rsrc_raw_off = 0x400
+    cert_off = rsrc_raw_off + ((len(rsrc) + 7) & ~7)
+    pkcs7 = b"\x30\x82\x01\x00" + bytes.fromhex(
+        "06092a864886f70d010702") + b"authenticode-junk"
+    cert1 = struct.pack("<IHH", 8 + len(pkcs7), 0x200, 2) + pkcs7
+    cert1 += b"\x00" * (-len(cert1) % 8)
+    x509 = b"\x30\x03\x02\x01\x01"
+    cert2 = struct.pack("<IHH", 8 + len(x509), 0x200, 1) + x509
+    cert2 += b"\x00" * (-len(cert2) % 8)
+    cert_table = cert1 + cert2
+
+    opt = bytearray(240)
+    struct.pack_into("<H", opt, 0, 0x20B)
+    struct.pack_into("<I", opt, 16, 0x1000)
+    struct.pack_into("<Q", opt, 24, 0x140000000)
+    struct.pack_into("<H", opt, 68, 3)
+    struct.pack_into("<I", opt, 108, 16)
+    struct.pack_into("<II", opt, 112 + 2 * 8, rsrc_rva, len(rsrc))
+    struct.pack_into("<II", opt, 112 + 4 * 8, cert_off,
+                     len(cert_table))
+
+    def section(name, vsize, vaddr, raw_size, raw_off, chars):
+        return struct.pack("<8sIIIIIIHHI", name, vsize, vaddr,
+                           raw_size, raw_off, 0, 0, 0, 0, chars)
+    headers = bytearray(0x200)
+    headers[0:2] = b"MZ"
+    struct.pack_into("<I", headers, 0x3C, 0x80)
+    headers[0x80:0x84] = b"PE\x00\x00"
+    struct.pack_into("<HHIIIHH", headers, 0x84, 0x8664, 2,
+                     1700000000, 0, 0, 240, 0x22)
+    headers[0x98:0x98 + 240] = opt
+    sect_at = 0x98 + 240
+    headers[sect_at:sect_at + 40] = section(
+        b".text", 0x100, 0x1000, 0x200, 0x200, 0x60000020)
+    headers[sect_at + 40:sect_at + 80] = section(
+        b".rsrc", len(rsrc), rsrc_rva, (len(rsrc) + 0x1FF) & ~0x1FF,
+        rsrc_raw_off, 0x40000040)
+    blob = bytearray(cert_off + len(cert_table))
+    blob[0:0x200] = headers
+    blob[0x200:0x400] = b"\x90" * 0x200
+    blob[rsrc_raw_off:rsrc_raw_off + len(rsrc)] = rsrc
+    blob[cert_off:] = cert_table
+    return bytes(blob)
+
+
+class PeResourcesTest(unittest.TestCase):
+    def test_resource_tree(self):
+        info = parse_pe(make_pe_with_resources(), name="example.exe")
+        res = info["resources"]
+        self.assertTrue(res["present"])
+        self.assertEqual(res["entry_count"], 3)
+        self.assertEqual(res["types"],
+                         {"manifest": 1, "version": 1, "rcdata": 1})
+        by_type = {e["type"]: e for e in res["entries"]}
+        self.assertEqual(by_type["manifest"]["type_id"], 24)
+        self.assertEqual(by_type["manifest"]["language"], "en-US")
+        self.assertEqual(by_type["manifest"]["lang_id"], 0x409)
+        self.assertEqual(by_type["manifest"]["size"],
+                         len(_MANIFEST_XML))
+        self.assertEqual(by_type["rcdata"]["name"], "MYDATA")
+        self.assertEqual(by_type["rcdata"]["language"], "neutral")
+        self.assertEqual(res["warnings"], [])
+
+    def test_manifest_and_version_info(self):
+        res = parse_pe(make_pe_with_resources())["resources"]
+        man = res["manifest"]
+        self.assertEqual(man["requested_execution_level"],
+                         "requireAdministrator")
+        self.assertFalse(man["ui_access"])
+        self.assertEqual(man["assembly_name"], "Example.App")
+        self.assertEqual(man["assembly_version"], "1.2.3.4")
+        self.assertEqual(man["supported_os"],
+                         ["{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"])
+        self.assertEqual(man["dpi_aware"], "true/pm")
+        ver = res["version_info"]
+        self.assertEqual(ver["file_version"], "1.2.3.4")
+        self.assertEqual(ver["product_version"], "5.6.7.8")
+        self.assertEqual(ver["strings"]["CompanyName"],
+                         "Example Corp")
+        self.assertEqual(ver["strings"]["OriginalFilename"],
+                         "example.exe")
+        self.assertNotIn("Translation", ver["strings"])
+
+    def test_certificate_table(self):
+        cert = parse_pe(make_pe_with_resources())["certificate"]
+        self.assertTrue(cert["present"])
+        self.assertFalse(cert["verified"])
+        self.assertTrue(cert["authenticode_present"])
+        self.assertEqual(len(cert["entries"]), 2)
+        first, second = cert["entries"]
+        self.assertEqual(first["type_name"], "pkcs_signed_data")
+        self.assertEqual(first["revision_name"], "2.0")
+        self.assertTrue(first["looks_like_pkcs7"])
+        self.assertEqual(second["type_name"], "x509")
+        self.assertEqual(cert["warnings"], [])
+
+    def test_no_resources_no_certificate(self):
+        info = parse_pe(make_pe(), name="libx.dll")
+        self.assertFalse(info["resources"]["present"])
+        self.assertEqual(info["resources"]["entry_count"], 0)
+        self.assertIsNone(info["resources"]["manifest"])
+        self.assertFalse(info["certificate"]["present"])
+        self.assertFalse(info["certificate"]["authenticode_present"])
+
+    def test_malformed_dirs_never_crash(self):
+        blob = bytearray(make_pe_with_resources())
+        # resource directory rva outside the file (dirs at opt+112,
+        # opt at 0x98, resource is index 2)
+        struct.pack_into("<I", blob, 0x98 + 112 + 2 * 8, 0x7FFF0000)
+        # certificate offset outside the file (index 4)
+        struct.pack_into("<I", blob, 0x98 + 112 + 4 * 8, 0x7FFFFFFF)
+        info = parse_pe(bytes(blob))
+        self.assertTrue(info["resources"]["warnings"])
+        self.assertTrue(info["certificate"]["warnings"])
+        self.assertFalse(info["certificate"]["authenticode_present"])
+
+    def test_mcp_analyze_binary_carries_resources(self):
+        from matryoshka.mcp import handle
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "example.exe"
+            p.write_bytes(make_pe_with_resources())
+            resp = handle({"jsonrpc": "2.0", "id": 1,
+                           "method": "tools/call",
+                           "params": {"name": "analyze_binary",
+                                      "arguments": {"path": str(p)}}})
+        text = resp["result"]["content"][0]["text"]
+        self.assertIn("requireAdministrator", text)
+        self.assertIn("authenticode_present", text)
+
+
 # -------------------------------------------------------------- ipa builder
 
 def make_ipa_bytes():

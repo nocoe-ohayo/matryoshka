@@ -236,7 +236,12 @@ TOOLS = [
         "signature parsed: code directory (ident/team/hash "
         "type/page size/adhoc), entitlements plist key/values "
         "(DER labelled, not decoded), CMS presence -- parsed "
-        "only, never verified. Zip-like targets fall "
+        "only, never verified. PE also gets its .rsrc tree "
+        "(type/name/language/size), manifest "
+        "requestedExecutionLevel/uiAccess, version-info "
+        "strings and fixed versions, and the certificate "
+        "table with Authenticode presence -- reported, not "
+        "verified. Zip-like targets fall "
         "back to target_info.",
         {"path": _PATH}),
     _tool(

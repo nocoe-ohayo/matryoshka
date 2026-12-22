@@ -135,7 +135,7 @@ answer is "nothing found, X reflection sites not covered", not
 matryoshka info target            # what is this file, dex/native/modules
 matryoshka native app.apk [--pattern TEXT]   # .so arch/exports/jni, strings
 matryoshka resources app.apk      # resources.arsc entries
-matryoshka binary lib.so|app.exe|binary      # ELF / PE / Mach-O by magic; mach-o code signature parsed
+matryoshka binary lib.so|app.exe|binary      # ELF / PE / Mach-O by magic; mach-o signature + pe resources/cert parsed
 matryoshka ipa app.ipa            # bundle, mach-o + code signature summary, frameworks, provisioning
 matryoshka pcap cap.pcap          # deep: flows/reassembly/tls certs/h2 hpack/dns tunnel scores
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad   # arm64/x86-64 disassembly
@@ -167,7 +167,12 @@ refs, which is shape-checked but still a guess).
 mach-o code signature: superblob/code directory/entitlements
 (xml plist decoded, der labelled not decoded)/adhoc/cms
 presence, in analyze_binary in full and as a summary in
-analyze_ipa -- parsed only, NEVER verified, present != trusted; pcap is deep (reassembly/tls/h2/dns-tunnel)
+analyze_ipa -- parsed only, NEVER verified, present != trusted.
+pe: .rsrc tree (type/name/language/size), manifest
+requestedExecutionLevel/uiAccess, version-info strings +
+fixed versions, certificate table entries/authenticode
+presence (directory value is a file offset, not an rva) --
+also reported, not verified; icons/dialogs listed not decoded; pcap is deep (reassembly/tls/h2/dns-tunnel)
 but encrypted payloads stay encrypted; js = triage.
 asar: integrity hashes verified against the bytes, js scanned
 with comments/strings masked (regex, not an ast); non-literal

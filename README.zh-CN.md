@@ -117,7 +117,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 298 个，
+测试：`python3 -m unittest discover -s tests` —— 304 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -184,6 +184,14 @@ plist 的真 key/value（get-task-allow 那些，der
 entitlements 只识别标注、不解码）、requirements 里的
 字符串，还有 cms 签名 blob 在不在。只解析。hash 不重算，
 cms 链不验，所以 present 只代表在，不代表可信。
+
+pe 这边同等待遇：.rsrc 树走一遍（每条的
+类型/名字/语言/大小，具名资源也算），manifest 抽出来带
+requestedExecutionLevel、uiAccess、assembly identity 和
+supportedOS，version info 的字符串和固定
+file/product 版本，还有证书表（那个目录值是文件偏移，
+不是 rva）的条目类型和 authenticode pkcs7 blob 在不在。
+只报告不验签，跟 mach-o 一样。图标和对话框只列不解码。
 
 `--cfg` 把你要的窗口切成基本块：leader 是分支/调用目标和
 分支或 ret 后面紧跟的那条，边标 fallthrough / branch / call，

@@ -129,7 +129,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 298 tests,
+tests: `python3 -m unittest discover -s tests` — 304 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -143,7 +143,7 @@ matryoshka native app.apk          # .so list: arch, exports, jni
 matryoshka native app.apk --pattern https://   # strings in the .so files
 matryoshka resources app.apk       # resources.arsc packages/types/entries
 matryoshka binary libfoo.so        # ELF. also Mach-O and PE by magic
-matryoshka binary app.exe
+matryoshka binary app.exe          # pe: resources, manifest, version info, certificate table
 matryoshka ipa app.ipa             # bundle id, mach-o + code signature, frameworks, provisioning
 matryoshka pcap capture.pcap       # deep: flows, tcp reassembly, tls, h2, dns tunnel scores
 matryoshka pcap capture.pcap --shallow   # old counts-only summary
@@ -202,6 +202,16 @@ entitlements recognised and labelled, not decoded),
 requirements strings, and whether a cms signature blob is in
 there. parsed only. hashes are not recomputed, the cms chain
 is not checked, so present means present, not trusted.
+
+pe gets the same treatment on its side: the .rsrc tree walked
+(type/name/language/size per entry, named resources too), the
+manifest pulled out with requestedExecutionLevel, uiAccess,
+assembly identity and supportedOS, version info strings and
+the fixed file/product versions, and the certificate table
+(the directory value is a file offset, not an rva) with entry
+types and whether an authenticode pkcs7 blob is in there.
+reported, not verified, same as mach-o. icons and dialogs are
+listed, not decoded.
 
 `--cfg` splits the window you asked for into basic blocks:
 leaders are branch/call targets and whatever sits right after

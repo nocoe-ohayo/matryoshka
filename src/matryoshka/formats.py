@@ -2197,6 +2197,11 @@ def parse_pe(blob, name="file.exe"):
     imports, import_dlls = _pe_imports(blob, dirs[1][0], rva2off, bits,
                                         warnings)
     exports, export_name = _pe_exports(blob, dirs[0][0], rva2off, warnings)
+    resources = _pe_resources(blob, dirs[2][0], dirs[2][1], rva2off,
+                              warnings)
+    # certificate directory value is a file offset, not an rva
+    certificate = _pe_certificate(blob, dirs[4][0], dirs[4][1])
+    warnings.extend(certificate["warnings"])
     is_dll = bool(characteristics & 0x2000)
 
     return {
@@ -2220,6 +2225,8 @@ def parse_pe(blob, name="file.exe"):
         "import_dlls": import_dlls,
         "exports": exports,
         "export_name": export_name,
+        "resources": resources,
+        "certificate": certificate,
         "strings_count": len(elf_strings(blob, limit=100_000)),
         "size": len(blob),
         "warnings": warnings,
@@ -2298,6 +2305,278 @@ def _pe_exports(blob, dir_rva, rva2off, warnings):
             if nm:
                 exports.append(nm)
     return exports, export_name
+
+
+# pe resources + certificate table. the manifest in .rsrc is
+# where requestedExecutionLevel hides, version info is where
+# the real product name hides, and the certificate directory is
+# a file offset, not an rva, which everyone gets wrong once.
+# authenticode is reported, never verified, same as mach-o.
+_PE_RESOURCE_TYPES = {
+    1: "cursor", 2: "bitmap", 3: "icon", 4: "menu", 5: "dialog",
+    6: "string_table", 7: "font_dir", 8: "font", 9: "accelerator",
+    10: "rcdata", 11: "message_table", 12: "group_cursor",
+    14: "group_icon", 16: "version", 17: "dlg_include",
+    19: "plug_and_play", 20: "vxd", 21: "ani_cursor",
+    22: "ani_icon", 23: "html", 24: "manifest",
+}
+_PE_LANGUAGES = {
+    0: "neutral", 0x409: "en-US", 0x804: "zh-CN", 0x404: "zh-TW",
+    0x411: "ja-JP", 0x412: "ko-KR", 0x407: "de-DE", 0x40C: "fr-FR",
+    0x410: "it-IT", 0x40A: "es-ES", 0x416: "pt-BR", 0x419: "ru-RU",
+}
+_WIN_CERT_TYPES = {
+    1: "x509", 2: "pkcs_signed_data", 3: "reserved",
+    4: "ts_stack_signed", 0xEF0: "efi_pkcs7", 0xEF1: "efi_guid",
+    0xEF2: "efi_pkcs115",
+}
+
+
+def _pe_resource_name(blob, base, rel):
+    """utf16 name string at base+rel: u16 length, then chars"""
+    pos = base + rel
+    if pos + 2 > len(blob):
+        return None
+    n, = struct.unpack_from("<H", blob, pos)
+    raw = blob[pos + 2:pos + 2 + min(n, 512) * 2]
+    return raw.decode("utf-16-le", "replace")
+
+
+def _pe_manifest_info(data):
+    text = None
+    for enc in ("utf-8-sig", "utf-16"):
+        try:
+            text = data.decode(enc)
+            break
+        except (UnicodeDecodeError, ValueError):
+            continue
+    if text is None:
+        text = data.decode("utf-8", "replace")
+    out = {"present": True, "size": len(data),
+           "requested_execution_level": None, "ui_access": None,
+           "assembly_name": None, "assembly_version": None,
+           "supported_os": [], "dpi_aware": None,
+           "xml": text[:4096], "xml_truncated": len(text) > 4096}
+    m = re.search(r"requestedExecutionLevel[^>]*"
+                  r"level\s*=\s*[\"']([^\"']+)[\"']", text)
+    if m:
+        out["requested_execution_level"] = m.group(1)
+    m = re.search(r"requestedExecutionLevel[^>]*"
+                  r"uiAccess\s*=\s*[\"']([^\"']+)[\"']", text)
+    if m:
+        out["ui_access"] = m.group(1).lower() == "true"
+    m = re.search(r"assemblyIdentity[^>]*"
+                  r"name\s*=\s*[\"']([^\"']+)[\"']", text)
+    if m:
+        out["assembly_name"] = m.group(1)
+    m = re.search(r"assemblyIdentity[^>]*"
+                  r"version\s*=\s*[\"']([^\"']+)[\"']", text)
+    if m:
+        out["assembly_version"] = m.group(1)
+    out["supported_os"] = re.findall(
+        r"supportedOS[^>]*Id\s*=\s*[\"'](\{[^\"']+\})[\"']",
+        text)[:16]
+    m = re.search(r"<dpiAware[^>]*>([^<]+)</dpiAware>", text)
+    if m:
+        out["dpi_aware"] = m.group(1).strip()
+    return out
+
+
+def _version_node(data, pos, end, depth, strings, fixed):
+    """one VS_VERSIONINFO node, children walked recursively.
+    lengths come from the file, so every step is bounds-checked
+    and a bad node just stops that branch."""
+    if depth > 8 or pos + 6 > end:
+        return
+    length, value_len, vtype = struct.unpack_from("<HHH", data, pos)
+    if length < 6 or pos + length > end + 3:
+        return
+    node_end = min(end, pos + length)
+    key_at = pos + 6
+    stop = key_at
+    while stop + 2 <= node_end and data[stop:stop + 2] != b"\x00\x00":
+        stop += 2
+    key = data[key_at:stop].decode("utf-16-le", "replace")
+    value_at = (stop + 2 + 3) & ~3
+    if vtype == 1:  # text value, value_len counts utf16 chars
+        value_bytes = value_len * 2
+    else:
+        value_bytes = value_len
+    value = data[value_at:value_at + value_bytes]
+    if key == "VS_VERSION_INFO" and len(value) >= 52:
+        sig, _sv, fv_ms, fv_ls, pv_ms, pv_ls = struct.unpack_from(
+            "<IIIIII", value, 0)
+        if sig == 0xFEEF04BD:
+            fixed["file_version"] = (
+                f"{fv_ms >> 16}.{fv_ms & 0xFFFF}."
+                f"{fv_ls >> 16}.{fv_ls & 0xFFFF}")
+            fixed["product_version"] = (
+                f"{pv_ms >> 16}.{pv_ms & 0xFFFF}."
+                f"{pv_ls >> 16}.{pv_ls & 0xFFFF}")
+    elif vtype == 1 and key and key not in (
+            "StringFileInfo", "VarFileInfo") \
+            and not re.fullmatch(r"[0-9a-fA-F]{8}", key):
+        text = value.decode("utf-16-le", "replace").rstrip("\x00")
+        if text and len(strings) < 128:
+            strings.setdefault(key, text)
+    child = (value_at + value_bytes + 3) & ~3
+    while child + 6 <= node_end:
+        clen, = struct.unpack_from("<H", data, child)
+        if clen < 6:
+            break
+        _version_node(data, child, node_end, depth + 1,
+                      strings, fixed)
+        child += (clen + 3) & ~3
+
+
+def _pe_version_info(data):
+    strings, fixed = {}, {}
+    _version_node(data, 0, len(data), 0, strings, fixed)
+    if not strings and not fixed:
+        return None
+    out = {"strings": strings}
+    out.update(fixed)
+    return out
+
+
+def _pe_resources(blob, dir_rva, dir_size, rva2off, warnings):
+    out = {"present": bool(dir_rva), "entry_count": 0,
+           "types": {}, "entries": [], "truncated": False,
+           "manifest": None, "version_info": None,
+           "warnings": []}
+    if not dir_rva:
+        return out
+    base = rva2off(dir_rva)
+    if base is None or base + 16 > len(blob):
+        out["warnings"].append(
+            "resource directory points outside the file")
+        return out
+    seen_dirs = set()
+    data_entries = []  # (type_id/type_name, name, lang_id, entry)
+
+    def walk(rel, path, depth):
+        if depth > 8 or len(data_entries) >= 10_000:
+            out["truncated"] = True
+            return
+        pos = base + rel
+        if rel in seen_dirs or pos + 16 > len(blob):
+            out["warnings"].append("resource directory loop or "
+                                   "truncated directory")
+            return
+        seen_dirs.add(rel)
+        named, ids = struct.unpack_from("<HH", blob, pos + 12)
+        total = named + ids
+        if total > 4096:
+            out["warnings"].append(
+                f"resource entry count {total} capped")
+            total = 4096
+            out["truncated"] = True
+        for i in range(total):
+            epos = pos + 16 + i * 8
+            if epos + 8 > len(blob):
+                out["warnings"].append("resource entries truncated")
+                return
+            name_field, target = struct.unpack_from("<II", blob, epos)
+            if name_field & 0x80000000:
+                label = _pe_resource_name(
+                    blob, base, name_field & 0x7FFFFFFF)
+            else:
+                label = name_field & 0xFFFF
+            if target & 0x80000000:
+                walk(target & 0x7FFFFFFF, path + [label], depth + 1)
+            else:
+                dpos = base + target
+                if dpos + 16 > len(blob):
+                    out["warnings"].append(
+                        "resource data entry truncated")
+                    continue
+                data_entries.append((path + [label], dpos))
+
+    walk(0, [], 0)
+    for path, dpos in data_entries:
+        data_rva, size, codepage, _res = struct.unpack_from(
+            "<IIII", blob, dpos)
+        type_id = path[0] if path else None
+        type_name = _PE_RESOURCE_TYPES.get(type_id) \
+            if isinstance(type_id, int) else type_id
+        lang_id = path[2] if len(path) > 2 and \
+            isinstance(path[2], int) else None
+        entry = {
+            "type": type_name or f"type-{type_id}",
+            "type_id": type_id if isinstance(type_id, int) else None,
+            "name": path[1] if len(path) > 1 else None,
+            "language": _PE_LANGUAGES.get(lang_id,
+                                          f"lang-{lang_id:#x}"
+                                          if lang_id is not None
+                                          else None),
+            "lang_id": lang_id,
+            "size": size,
+            "rva": data_rva,
+            "codepage": codepage,
+        }
+        out["entries"].append(entry)
+        out["types"][entry["type"]] = \
+            out["types"].get(entry["type"], 0) + 1
+        # manifest + version info get read, the rest is listed.
+        # size is file-claimed, cap the read.
+        if entry["type"] in ("manifest", "version") and \
+                size <= (1 << 20):
+            doff = rva2off(data_rva)
+            if doff is not None and doff < len(blob):
+                data = blob[doff:doff + size]
+                if entry["type"] == "manifest" and \
+                        out["manifest"] is None:
+                    out["manifest"] = _pe_manifest_info(data)
+                elif entry["type"] == "version" and \
+                        out["version_info"] is None:
+                    out["version_info"] = _pe_version_info(data)
+    out["entry_count"] = len(out["entries"])
+    if out["warnings"]:
+        warnings.extend(out["warnings"])
+    return out
+
+
+def _pe_certificate(blob, offset, size):
+    """certificate directory: offset is a file offset, not an
+    rva. entries are 8-byte aligned WIN_CERTIFICATE records."""
+    out = {"present": bool(offset and size), "verified": False,
+           "note": "parsed only, authenticode not verified",
+           "offset": offset or None, "size": size or 0,
+           "authenticode_present": False, "entries": [],
+           "warnings": []}
+    if not offset or not size:
+        return out
+    if offset < 0 or offset + 8 > len(blob):
+        out["warnings"].append(
+            "certificate table points outside the file")
+        return out
+    end = min(len(blob), offset + size)
+    pos = offset
+    while pos + 8 <= end and len(out["entries"]) < 64:
+        length, revision, cert_type = struct.unpack_from(
+            "<IHH", blob, pos)
+        if length < 8 or pos + length > end + 7:
+            out["warnings"].append(
+                f"certificate entry length {length} does not fit")
+            break
+        body = blob[pos + 8:pos + length]
+        entry = {
+            "length": length,
+            "revision": revision,
+            "revision_name": {0x100: "1.0", 0x200: "2.0"}.get(
+                revision, f"rev-{revision:#x}"),
+            "type": cert_type,
+            "type_name": _WIN_CERT_TYPES.get(
+                cert_type, f"type-{cert_type:#x}"),
+            "looks_like_pkcs7": bool(
+                body[:1] == b"\x30"
+                and _PKCS7_SIGNED_DATA_OID in body),
+        }
+        out["entries"].append(entry)
+        if cert_type == 2:
+            out["authenticode_present"] = True
+        pos += (length + 7) & ~7
+    return out
 
 
 # ---------------------------------------------------------------- ipa
