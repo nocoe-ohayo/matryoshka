@@ -457,7 +457,7 @@ class TestCliMcp(JarCase):
         self.addCleanup(os.unlink, path)
         self.assertEqual(cli_main(["jar", path]), 0)
         self.assertEqual(cli_main([path]), 0)   # bare .jar routes
-        self.assertEqual(len(TOOLS), 28)
+        self.assertEqual(len(TOOLS), 29)
         reply = handle({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "analyze_jar",

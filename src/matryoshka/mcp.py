@@ -334,6 +334,22 @@ TOOLS = [
         "not verified.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_dotnet",
+        "Managed .NET assembly (.exe/.dll): my own PE CLI header "
+        "+ ECMA-335 metadata parser (tables, #Strings/#US/#Blob "
+        "heaps), assembly identity/refs, types/methods, "
+        "P/Invoke imports, custom attributes (target framework, "
+        "debuggable, obfuscation), manifest resources, user "
+        "strings with urls and redacted secrets, and entry -> "
+        "dangerous call paths (Process.Start, Assembly.Load, "
+        "BinaryFormatter.Deserialize, sql, WebClient download, "
+        "powershell, dangerous pinvokes) from a token-level IL "
+        "walk. Reachable, not tainted: no operand-stack model, "
+        "reflection/calli counted as blind spots, strong-name "
+        "signature reported not verified. Native PE without a "
+        "CLI header errors cleanly.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -372,7 +388,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
                  "disassemble", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
-                 "analyze_asar", "analyze_jar")
+                 "analyze_asar", "analyze_jar", "analyze_dotnet")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -839,6 +855,9 @@ def _format_tool(name, path, args):
     if name == "analyze_jar":
         from .jvm import analyze_jar
         return analyze_jar(path, limit=_limit(args))
+    if name == "analyze_dotnet":
+        from .dotnet import analyze_dotnet
+        return analyze_dotnet(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

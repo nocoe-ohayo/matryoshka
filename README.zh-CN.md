@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-28 个工具：analyze_apk、tainted_paths、list_classes、
+29 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、analyze_jar、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、analyze_dotnet、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar、analyze_jar、diff_targets。解析好的 apk 在调用之间缓�
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 205 个，
+测试：`python3 -m unittest discover -s tests` —— 214 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -140,6 +140,7 @@ matryoshka wasm module.wasm        # imports/exports、名字、producers、data
 matryoshka asar app.asar           # electron：integrity、webPreferences、ipc
 matryoshka diff old.apk new.apk    # 两个版本之间变了啥
 matryoshka jar app.jar             # jar/war/class：入口、端点、污点到 exec/sql/反序列化
+matryoshka dotnet app.exe          # .net：metadata、pinvoke、入口 -> Process.Start/反序列化
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -215,6 +216,22 @@ invokedynamic 是计了数的盲区，数组元素共用一个污点并集，
 jadx 1.5.1 的 fat jar 有 6.2 万 class，会截断：27 个入口、
 122 个可达危险调用、3 个 tainted，约 40 秒。普通 app jar
 一两秒。
+
+dotnet 也吃，rea 列了它，而且老有人塞给我 managed 的
+.exe：pe cli header 和 ecma-335 metadata 自己解析（45 张表
+全算行宽，#strings/#us/#blob 堆，coded index），assembly
+身份和引用、类型/方法、pinvoke 导入、custom attribute
+（target framework、debuggable、obfuscation、
+internals-visible-to）、manifest resource、user string 里
+的 url 拎出来、密钥打码。然后走那条路，token 级 il：
+call/callvirt/newobj/ldftn 目标解析，入口（entry point，
+或者 .cctor/Main，库的话是 public api）到 process.start、
+assembly.load、binaryformatter.deserialize、sql、webclient
+下载、powershell、virtualalloc 这类危险 pinvoke。reachable，
+不是 tainted——这里没有操作数栈模型，不像 jar——反射/calli
+计成盲区。strong-name 签名只报告不验。没有 cli header 的
+native pe 干净报错，不装。fixture 是 tests/dotnetbuild.py
+逐字节搭的 managed pe。
 
 ## 和 rea 比，因为老有人问
 

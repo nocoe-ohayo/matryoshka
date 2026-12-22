@@ -848,7 +848,7 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar", "jar")
+                    "asar", "jar", "dotnet")
 
 
 def _render_diff(data, limit=100):
@@ -1373,6 +1373,61 @@ def _render_jar(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_dotnet(data, limit=100):
+    c = data.get("counts") or {}
+    asm = data.get("assembly") or {}
+    lines = [f"{_clean(data.get('name'))}  dotnet "
+             f"{data.get('size')}b  {c.get('types')} types, "
+             f"{c.get('methods')} methods, "
+             f"{c.get('pinvokes')} pinvokes, "
+             f"{c.get('user_strings')} user strings"]
+    if asm:
+        lines.append(f"assembly {_clean(asm.get('name'))} "
+                     f"{_clean(asm.get('version'))}  "
+                     f"runtime {_clean(data.get('runtime'))}  "
+                     f"entry={_clean(data.get('entry_point'))}  "
+                     f"signed={data.get('strong_name_signed')}")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for row in (data.get("paths") or [])[:limit]:
+        lines.append("")
+        lines.append(f"[{row['severity']}] reachable "
+                     f"{row['category']}: {_clean(row['sink'])} "
+                     f"(il+{row['il_offset']})")
+        lines.append(f"  entry ({_clean(row['entry_kind'])}): "
+                     + " -> ".join(_clean(x)
+                                   for x in row["path"]))
+        if row.get("strings"):
+            lines.append("  strings in holder: "
+                         + ", ".join(_clean(x)
+                                     for x in row["strings"]))
+    if data.get("unreachable_sinks"):
+        lines.append("")
+        lines.append("dangerous calls no entry reaches "
+                     f"({len(data['unreachable_sinks'])}, "
+                     "probably library/dead):")
+        for row in data["unreachable_sinks"][:limit]:
+            lines.append(f"  [{row['severity']}] "
+                         f"{_clean(row['sink'])} in "
+                         f"{_clean(row['holder'])}")
+    for pv in (data.get("pinvokes") or [])[:limit]:
+        lines.append(f"pinvoke {_clean(pv.get('dll'))}!"
+                     f"{_clean(pv.get('import'))}")
+    for ref in (data.get("assembly_refs") or [])[:limit]:
+        lines.append(f"ref {_clean(ref.get('name'))} "
+                     f"{_clean(ref.get('version'))}")
+    for u in (data.get("urls") or [])[:limit]:
+        lines.append(f"url {_clean(u)}")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append("token-level il walk, not a decompiler and "
+                 "not taint: reachable means an entry can call "
+                 "it, reflection/dynamic/native are blind spots "
+                 "in --json")
+    return "\n".join(lines)
+
 
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
@@ -1488,6 +1543,9 @@ def _format_main(cmd, argv):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)
                 return 1
+        elif cmd == "dotnet":
+            from .dotnet import analyze_dotnet
+            data = analyze_dotnet(args.target, limit=args.limit)
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1518,6 +1576,8 @@ def _format_main(cmd, argv):
             print(_render_asar(data, args.limit))
         elif cmd == "jar":
             print(_render_jar(data, args.limit))
+        elif cmd == "dotnet":
+            print(_render_dotnet(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1572,7 +1632,8 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar target; matryoshka diff "
+               "disasm|funcs|unpack|wasm|asar|jar|dotnet target; "
+               "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "
                "the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
