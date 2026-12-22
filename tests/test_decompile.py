@@ -180,5 +180,22 @@ class DecompileTest(unittest.TestCase):
         self.assertIn("no code (abstract)", out)
 
 
+    def test_whole_class(self):
+        classes = [{"descriptor": "Lcom/x/A;", "methods": [
+            static("one", "()I", [0x1012, 0x000F], registers=1,
+                   ins=0),
+            static("two", "()I", [0x2012, 0x000F], registers=1,
+                   ins=0)]}]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "classes.dex"
+            path.write_bytes(build_dex(classes))
+            out = Browser(str(path)).decompile("com.x.A")
+        self.assertEqual(out["class"], "com.x.A")
+        self.assertEqual(out["method_count"], 2)
+        self.assertIn("com.x.A.one", out["decompiled"])
+        self.assertIn("com.x.A.two", out["decompiled"])
+        self.assertFalse(out["methods_truncated"])
+
+
 if __name__ == "__main__":
     unittest.main()

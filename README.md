@@ -60,6 +60,7 @@ matryoshka search app.apk webview       # classes+methods+strings
 matryoshka class app.apk com.x.Main     # fields + methods
 matryoshka show app.apk com.x.Helper.run
 matryoshka decompile app.apk com.x.Helper.run
+matryoshka decompile app.apk com.x.Helper   # whole class
 matryoshka xrefs app.apk com.x.Helper.run
 matryoshka xrefs app.apk string:cmd
 ```
@@ -128,7 +129,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 287 tests,
+tests: `python3 -m unittest discover -s tests` — 288 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 

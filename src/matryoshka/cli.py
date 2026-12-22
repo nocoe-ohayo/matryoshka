@@ -715,12 +715,13 @@ def _render_show(info, query):
 def _render_decompile(info, query):
     if not isinstance(info, dict):
         return _clean(info)
-    title = info.get("signature") or query
+    title = info.get("signature") or info.get("class") or query
     access = _access(info)
     if access and access not in str(title):
         title = f"{access} {title}"
     lines = [_clean(title)]
-    skip = {"signature", "decompiled", "access", "access_flags",
+    skip = {"signature", "decompiled", "methods", "class",
+            "class_descriptor", "access", "access_flags",
             "class", "class_descriptor", "name", "proto",
             "descriptor", "instructions"}
     lines += _extras(info, skip)

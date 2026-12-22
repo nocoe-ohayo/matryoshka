@@ -586,7 +586,46 @@ class Browser:
         not. still registers, still not jadx, try-catch is not
         restored because code_item tries are not parsed."""
         from .decompile import decompile_method
-        m = self._find_method(query, proto)
+        # exact class name wins over method substring matching,
+        # com.x.Helper is a class, com.x.Helper.run is a method
+        if self._by_pretty is None:
+            self._by_pretty = {pretty_class(d): d
+                               for d in self._classes}
+        exact_class = proto is None and isinstance(query, str) \
+            and (query.strip() in self._classes
+                 or query.strip() in self._by_pretty)
+        try:
+            if exact_class:
+                raise DexError("class query")
+            m = self._find_method(query, proto)
+        except DexError:
+            if proto is not None:
+                raise
+            # not a method, maybe a class: decompile the whole
+            # class, capped, because that is what people type
+            # after show tells them which class to open
+            desc = self._find_class(query)
+            methods = sorted(self._by_owner.get(desc, ()),
+                             key=lambda x: (x.ref.name,
+                                            x.ref.proto))
+            shown = methods[:200]
+            parts, rows = [], []
+            for mm in shown:
+                text = decompile_method(
+                    self, mm, self._dex_of[mm.ref.key()])
+                parts.append(text)
+                rows.append({
+                    "signature": mm.ref.pretty() + mm.ref.proto,
+                    "decompiled": text,
+                })
+            return {
+                "class": pretty_class(desc),
+                "class_descriptor": desc,
+                "method_count": len(methods),
+                "methods": rows,
+                "methods_truncated": len(methods) > len(shown),
+                "decompiled": "\n\n".join(parts),
+            }
         dex = self._dex_of[m.ref.key()]
         out = self._method_dict(m)
         out.update({

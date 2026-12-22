@@ -22,6 +22,8 @@ that, poke at the apk yourself:
 ```
 matryoshka examples/vuln-demo/vuln-demo.apk
 matryoshka show examples/vuln-demo/vuln-demo.apk com.example.vulndemo.Helper.run
+matryoshka decompile examples/vuln-demo/vuln-demo.apk com.example.vulndemo.MainActivity
+matryoshka lift /bin/ls --count 120
 matryoshka strings examples/vuln-demo/vuln-demo.apk https:// --xrefs
 matryoshka native examples/vuln-demo/vuln-demo.apk
 ```
@@ -60,6 +62,13 @@ own smell, but nobody else controls the argument.
 it lands in the "no entry reaches" list at the bottom. dead
 code today, one refactor away from not dead, which is why it
 is listed instead of hidden.
+
+`decompile` on `MainActivity` is the structured version of
+the same story: getIntent, getStringExtra("cmd"), Helper.run,
+in three lines, no goto. the whole class works too, pass the
+class name instead of a method. `lift` does the native side
+of the same trick on any elf/mach-o/pe you have lying around,
+pseudo-c with the asm fallback counted on top.
 
 `Sync.check` opens a hardcoded `https://api.example.invalid/`
 endpoint on launch. that one is `reachable` network, and the

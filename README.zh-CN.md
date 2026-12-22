@@ -58,6 +58,7 @@ matryoshka search app.apk webview       # 类+方法+字符串一起搜
 matryoshka class app.apk com.x.Main     # 字段 + 方法
 matryoshka show app.apk com.x.Helper.run
 matryoshka decompile app.apk com.x.Helper.run
+matryoshka decompile app.apk com.x.Helper   # 整个类
 matryoshka xrefs app.apk com.x.Helper.run
 matryoshka xrefs app.apk string:cmd
 ```
@@ -116,7 +117,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 287 个，
+测试：`python3 -m unittest discover -s tests` —— 288 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
