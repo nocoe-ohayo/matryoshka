@@ -848,7 +848,7 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar", "jar", "dotnet")
+                    "asar", "jar", "dotnet", "boot")
 
 
 def _render_diff(data, limit=100):
@@ -1429,6 +1429,56 @@ def _render_dotnet(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_boot(data, limit=100):
+    h = data.get("header") or {}
+    lines = [f"{_clean(data.get('name'))}  {_clean(data.get('kind'))} "
+             f"{data.get('size')}b  header v{h.get('header_version')}"]
+    if h.get("board"):
+        lines.append(f"board {_clean(h['board'])}")
+    if h.get("os_version"):
+        lines.append(f"os {_clean(h['os_version'].get('version'))} "
+                     f"patch {_clean(h['os_version'].get('patch_level'))}")
+    if data.get("cmdline"):
+        lines.append(f"cmdline {_clean(data['cmdline'])[:300]}")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for sec in (data.get("sections") or [])[:limit]:
+        lines.append(f"{_clean(sec['name'])} @{sec['offset']:#x} "
+                     f"{sec['size']}b {_clean(sec['format'])}"
+                     + (" TRUNCATED" if sec.get("truncated")
+                        else ""))
+        rd = sec.get("ramdisk") or {}
+        if rd.get("entry_count"):
+            lines.append(f"  ramdisk {rd['entry_count']} entries, "
+                         f"{rd.get('rc_files')} .rc, init: "
+                         + ", ".join(_clean(x) for x in
+                                     rd.get("init_files") or []))
+            for k, v in (rd.get("props") or {}).items():
+                lines.append(f"  {_clean(k)}={_clean(v)}")
+    for e in (data.get("ramdisk_table") or [])[:limit]:
+        lines.append(f"ramdisk table {_clean(e['name'])} "
+                     f"{_clean(e['type'])} {e['size']}b "
+                     f"@{e['offset']:#x}")
+    bc = (data.get("bootconfig") or {}).get("params") or {}
+    for k, v in list(bc.items())[:limit]:
+        lines.append(f"bootconfig {_clean(k)}={_clean(v)}")
+    for d in (data.get("descriptors") or [])[:limit]:
+        lines.append(f"descriptor {_clean(d.get('kind'))} "
+                     f"{_clean(d.get('partition') or d.get('key') or '')} "
+                     f"{_clean(d.get('cmdline') or d.get('value') or '')}")
+    foot = data.get("avb_footer")
+    if foot:
+        lines.append(f"avb footer v{_clean(foot['version'])} "
+                     f"vbmeta @{foot['vbmeta_offset']} "
+                     f"{foot['vbmeta_size']}b (not verified)")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append(_clean(data.get("note") or ""))
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1546,6 +1596,9 @@ def _format_main(cmd, argv):
         elif cmd == "dotnet":
             from .dotnet import analyze_dotnet
             data = analyze_dotnet(args.target, limit=args.limit)
+        elif cmd == "boot":
+            from .bootimg import analyze_boot
+            data = analyze_boot(args.target, limit=args.limit)
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1578,6 +1631,8 @@ def _format_main(cmd, argv):
             print(_render_jar(data, args.limit))
         elif cmd == "dotnet":
             print(_render_dotnet(data, args.limit))
+        elif cmd == "boot":
+            print(_render_boot(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1623,7 +1678,8 @@ def main(argv=None):
                          (".dll", "binary"), (".arsc", "resources"),
                          (".wasm", "wasm"), (".asar", "asar"),
                          (".jar", "jar"), (".war", "jar"),
-                         (".ear", "jar"), (".class", "jar")):
+                         (".ear", "jar"), (".class", "jar"),
+                         (".img", "boot")):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
@@ -1632,7 +1688,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar|dotnet target; "
+               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "
                "the mcp server")

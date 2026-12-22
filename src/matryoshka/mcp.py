@@ -350,6 +350,22 @@ TOOLS = [
         "CLI header errors cleanly.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_boot",
+        "Android firmware image: boot.img (header v0-v4, "
+        "init_boot), vendor_boot.img (v3/v4 ramdisk table + "
+        "bootconfig), or vbmeta.img (AVB header + descriptors: "
+        "property/hashtree/hash/kernel-cmdline/chain). Sections "
+        "sniffed (arm64 Image/zImage/gzip/xz/lz4/cpio/dtb), "
+        "ramdisk cpio opened when gzip/xz/bz2/uncompressed "
+        "(entries, init/.rc files, ro.debuggable/ro.secure and "
+        "friends from prop.default; lz4 said not decoded), "
+        "cmdline/bootconfig parsed with findings for "
+        "selinux=permissive, verifiedbootstate=orange/red, "
+        "verity logging, debuggable, AVB verification-disabled "
+        "flags and unsigned vbmeta. AVB footer/descriptors are "
+        "reported, signatures are NOT verified.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -388,7 +404,8 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
                  "disassemble", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
-                 "analyze_asar", "analyze_jar", "analyze_dotnet")
+                 "analyze_asar", "analyze_jar", "analyze_dotnet",
+                 "analyze_boot")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -858,6 +875,9 @@ def _format_tool(name, path, args):
     if name == "analyze_dotnet":
         from .dotnet import analyze_dotnet
         return analyze_dotnet(path, limit=_limit(args))
+    if name == "analyze_boot":
+        from .bootimg import analyze_boot
+        return analyze_boot(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

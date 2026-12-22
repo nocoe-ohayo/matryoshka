@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-29 个工具：analyze_apk、tainted_paths、list_classes、
+30 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、analyze_jar、analyze_dotnet、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar、analyze_jar、analyze_dotnet、diff_targets。解析好的 apk �
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 214 个，
+测试：`python3 -m unittest discover -s tests` —— 220 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -141,6 +141,7 @@ matryoshka asar app.asar           # electron：integrity、webPreferences、ipc
 matryoshka diff old.apk new.apk    # 两个版本之间变了啥
 matryoshka jar app.jar             # jar/war/class：入口、端点、污点到 exec/sql/反序列化
 matryoshka dotnet app.exe          # .net：metadata、pinvoke、入口 -> Process.Start/反序列化
+matryoshka boot boot.img           # boot/vendor_boot/vbmeta：ramdisk、cmdline、avb footer
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -232,6 +233,20 @@ assembly.load、binaryformatter.deserialize、sql、webclient
 计成盲区。strong-name 签名只报告不验。没有 cli header 的
 native pe 干净报错，不装。fixture 是 tests/dotnetbuild.py
 逐字节搭的 managed pe。
+
+固件也来，至少 android 形状的那部分：boot.img 头
+v0-v4（init_boot 就是没 kernel 的 v4）、vendor_boot v3/v4
+带 ramdisk table 和 bootconfig trailer、vbmeta 带它的
+descriptor（property、hashtree、hash、kernel cmdline、
+chain partition）。section 先嗅出真身（arm64 Image、zImage、
+gzip/xz/lz4、cpio、dtb），ramdisk cpio 是 gzip/xz/bz2 或
+明文就打开——条目、init 和 .rc、prop.default 里的
+ro.debuggable/ro.secure——lz4 明说没解，不装空。cmdline
+和 bootconfig 里改变安全故事的 flag 出 findings：
+selinux=permissive、verifiedbootstate=orange、verity
+logging、debuggable、avb verification-disabled、vbmeta
+没签名、avb footer 缺失。avb 只报告不验签，输出里也写了。
+fixture 在 tests/test_bootimg.py 逐字节搭。
 
 ## 和 rea 比，因为老有人问
 

@@ -1,6 +1,6 @@
 ---
 name: matryoshka
-description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), analyze .NET assemblies (ECMA-335 metadata, P/Invoke, token-level IL entry->Process.Start/deserialization paths), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/.dll/dylib/pcap/JS bundle/.asar/.jar/.war/.class to audit or look inside and no heavy toolchain is installed. CLI + 29-tool MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), analyze .NET assemblies (ECMA-335 metadata, P/Invoke, token-level IL entry->Process.Start/deserialization paths), inspect Android boot/vendor_boot/vbmeta images (ramdisk cpio, cmdline/bootconfig findings, AVB footer/descriptors), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/.dll/dylib/pcap/JS bundle/.asar/.jar/.war/.class/boot.img/vendor_boot.img/vbmeta.img to audit or look inside and no heavy toolchain is installed. CLI + 30-tool MCP server.
 ---
 
 # matryoshka
@@ -144,6 +144,7 @@ matryoshka asar app.asar           # electron: integrity check, webPreferences, 
 matryoshka diff old.apk new.apk    # version diff: new perms/exported/tainted paths/hosts, changed methods
 matryoshka jar app.jar             # jar/war/class: nested jars, endpoints, entry->sink taint
 matryoshka dotnet app.exe          # .net assembly: metadata, pinvoke, entry->dangerous call
+matryoshka boot boot.img           # boot/vendor_boot/vbmeta: sections, ramdisk, cmdline findings
 ```
 
 all take --json. aab is a normal analysis target too.
@@ -167,7 +168,7 @@ mcp has matching tools: target_info, manifest_info, resources,
 list_native_libs, analyze_native, native_strings, endpoints,
 analyze_binary, analyze_ipa, analyze_pcap, analyze_js,
 disassemble, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, diff_targets (29 total).
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, diff_targets (30 total).
 jar: tainted = source data reaches the sink on the operand
 stack (may-analysis); reachable-only and constant-arg are
 different claims, keep them separate. reflection/non-lambda
@@ -179,3 +180,7 @@ operand-stack model). entry = entry point / .cctor / Main, or
 public api for a library. reflection/calli are counted blind
 spots, strong-name is reported not verified, native PE (no CLI
 header) errors instead of returning an empty report.
+boot: AVB footer/descriptors reported, signatures NOT
+verified -- never call an image verified from this output.
+lz4 ramdisks are not decoded and say so; gzip/xz/bz2/plain
+cpio ramdisks list entries and prop.default security props.

@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-29 tools: analyze_apk, tainted_paths, list_classes,
+30 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, diff_targets.
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 214 tests,
+tests: `python3 -m unittest discover -s tests` — 220 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -152,6 +152,7 @@ matryoshka asar app.asar           # electron: integrity, webpreferences, ipc
 matryoshka diff old.apk new.apk    # what changed between versions
 matryoshka jar app.jar             # jar/war/class: entries, endpoints, taint to exec/sql/deser
 matryoshka dotnet app.exe          # .net: metadata, pinvoke, entry -> Process.Start/deser
+matryoshka boot boot.img           # boot/vendor_boot/vbmeta: ramdisk, cmdline, avb footer
 ```
 
 aab works as a target for the normal path analysis too
@@ -281,6 +282,23 @@ a native pe with no cli header errors cleanly instead of
 pretending. fixture is a managed pe built byte by byte in
 tests/dotnetbuild.py.
 
+firmware next, at least the android-shaped part of it:
+boot.img header v0-v4 (init_boot is v4 with no kernel),
+vendor_boot v3/v4 with the ramdisk table and bootconfig
+trailer, vbmeta with its descriptors (property, hashtree,
+hash, kernel cmdline, chain partition). sections get sniffed
+for what they really are (arm64 Image, zImage, gzip/xz/lz4,
+cpio, dtb), the ramdisk cpio opens when it is gzip/xz/bz2 or
+plain -- entries, init and .rc files, ro.debuggable/ro.secure
+out of prop.default -- and lz4 is said out loud as not decoded
+instead of silently empty. cmdline and bootconfig flags that
+change the security story come out as findings:
+selinux=permissive, verifiedbootstate=orange, verity logging,
+debuggable, avb verification-disabled flags, unsigned vbmeta,
+missing avb footer. avb is reported, never verified, the
+output says that too. fixtures built byte by byte in
+tests/test_bootimg.py.
+
 ## vs rea, since people ask
 
 rea is the big one. it drives real decompilers (hopper / ghidra /
@@ -292,8 +310,8 @@ matryoshka is the other end. zero deps, pure python, my own
 parsers and decoders, runs anywhere python runs, nothing to set
 up behind it. it does not decompile. what it does is the first
 pass: entry -> dangerous api paths with the data actually
-followed, native disassembly, pcap deep-dive, asar/electron and
-dotnet first pass, in seconds, so you
+followed, native disassembly, pcap deep-dive, asar/electron, dotnet
+and boot-image first pass, in seconds, so you
 know what's worth opening in a real decompiler. different job,
 not a smaller rea.
 
