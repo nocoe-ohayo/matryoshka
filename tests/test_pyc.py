@@ -48,9 +48,10 @@ def make_pyc(src=SRC, filename="/home/nocoe/app.py",
 
 def oracle_qualnames(code, out=None):
     out = [] if out is None else out
-    out.append(code.co_qualname)
+    # co_qualname is 3.11+, before that the pyc only has the name
+    out.append(getattr(code, "co_qualname", code.co_name))
     for const in code.co_consts:
-        if hasattr(const, "co_qualname"):
+        if hasattr(const, "co_name"):
             oracle_qualnames(const, out)
     return out
 
