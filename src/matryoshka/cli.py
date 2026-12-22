@@ -848,7 +848,7 @@ def _browse_main(cmd, argv):
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
-                    "asar", "jar", "dotnet", "boot")
+                    "asar", "jar", "dotnet", "boot", "sqlite")
 
 
 def _render_diff(data, limit=100):
@@ -1479,6 +1479,48 @@ def _render_boot(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_sqlite(data, limit=100):
+    h = data.get("header") or {}
+    c = data.get("counts") or {}
+    lines = [f"{_clean(data.get('name'))}  sqlite {data.get('size')}b  "
+             f"{c.get('tables')} tables, {c.get('rows_total')} rows, "
+             f"{h.get('pages')} pages x {h.get('page_size')}b, "
+             f"{_clean(h.get('encoding'))}"]
+    if h.get("user_version") or h.get("application_id"):
+        lines.append(f"user_version={h.get('user_version')} "
+                     f"application_id={h.get('application_id')}")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for t in (data.get("tables") or [])[:limit]:
+        sens = ("  sensitive: " + ", ".join(t["sensitive_columns"])
+                if t.get("sensitive_columns") else "")
+        lines.append(f"table {_clean(t['name'])} rows={t['rows']} "
+                     f"cols={', '.join(_clean(x) for x in t['columns'])}"
+                     f"{_clean(sens)}")
+    if data.get("views"):
+        lines.append("views: " + ", ".join(
+            _clean(v) for v in data["views"][:limit]))
+    if data.get("indexes"):
+        lines.append("indexes: " + ", ".join(
+            _clean(i["name"]) for i in data["indexes"][:limit]))
+    st = data.get("sampled_text") or {}
+    if st.get("hosts"):
+        lines.append("hosts in sampled cells: " + ", ".join(
+            f"{_clean(k)} x{v}" for k, v in
+            list(st["hosts"].items())[:limit]))
+    wal = data.get("wal")
+    if wal:
+        lines.append(f"wal {wal.get('size')}b {wal.get('frames')} "
+                     f"frames {wal.get('commits')} commits "
+                     "(overlaid, newest wins)")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append(_clean(data.get("note") or ""))
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1599,6 +1641,9 @@ def _format_main(cmd, argv):
         elif cmd == "boot":
             from .bootimg import analyze_boot
             data = analyze_boot(args.target, limit=args.limit)
+        elif cmd == "sqlite":
+            from .sqlite import analyze_sqlite
+            data = analyze_sqlite(args.target, limit=args.limit)
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1633,6 +1678,8 @@ def _format_main(cmd, argv):
             print(_render_dotnet(data, args.limit))
         elif cmd == "boot":
             print(_render_boot(data, args.limit))
+        elif cmd == "sqlite":
+            print(_render_sqlite(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1679,7 +1726,9 @@ def main(argv=None):
                          (".wasm", "wasm"), (".asar", "asar"),
                          (".jar", "jar"), (".war", "jar"),
                          (".ear", "jar"), (".class", "jar"),
-                         (".img", "boot")):
+                         (".img", "boot"), (".db", "sqlite"),
+                         (".sqlite", "sqlite"),
+                         (".sqlite3", "sqlite")):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
@@ -1688,7 +1737,8 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot target; "
+               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite "
+               "target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "
                "the mcp server")

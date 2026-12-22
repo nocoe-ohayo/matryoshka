@@ -91,13 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-30 个工具：analyze_apk、tainted_paths、list_classes、
+31 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -111,7 +111,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、diff_targets。解�
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 220 个，
+测试：`python3 -m unittest discover -s tests` —— 225 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -142,6 +142,7 @@ matryoshka diff old.apk new.apk    # 两个版本之间变了啥
 matryoshka jar app.jar             # jar/war/class：入口、端点、污点到 exec/sql/反序列化
 matryoshka dotnet app.exe          # .net：metadata、pinvoke、入口 -> Process.Start/反序列化
 matryoshka boot boot.img           # boot/vendor_boot/vbmeta：ramdisk、cmdline、avb footer
+matryoshka sqlite app.db           # sqlite：schema、行数、wal 叠加、敏感列
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -247,6 +248,19 @@ selinux=permissive、verifiedbootstate=orange、verity
 logging、debuggable、avb verification-disabled、vbmeta
 没签名、avb footer 缺失。avb 只报告不验签，输出里也写了。
 fixture 在 tests/test_bootimg.py 逐字节搭。
+
+sqlite 也吃，每个 app 都有一个，而且我不想拿 sqlite
+本身去开不可信的 db（trigger、view、它的解析器）。所以
+文件格式自己读：header、btree 页、带 overflow 重组的
+record、page 1 上的 schema、create table 里抠列名、走
+table btree 数行、page 类型/freeblock/freelist 记账，
+因为删掉的行留下的正是这些。-wal 兄弟文件按最新 frame
+叠加，不然 wal 模式的 db 看着是空的，而最新数据恰恰是
+你想要的那部分。抽样 cell 文本给出 url host、邮箱计数
+和打码的密钥形状值；行内容不 dump，分诊不是外泄。free
+page 只计数不雕刻，without-rowid 的行不数，sqlcipher
+看着像垃圾就明说。测试用 stdlib sqlite3 造真 db，再只用
+我的解析器读回来。
 
 ## 和 rea 比，因为老有人问
 

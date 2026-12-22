@@ -96,13 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-30 tools: analyze_apk, tainted_paths, list_classes,
+31 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, diff_targets.
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -122,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 220 tests,
+tests: `python3 -m unittest discover -s tests` — 225 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -153,6 +153,7 @@ matryoshka diff old.apk new.apk    # what changed between versions
 matryoshka jar app.jar             # jar/war/class: entries, endpoints, taint to exec/sql/deser
 matryoshka dotnet app.exe          # .net: metadata, pinvoke, entry -> Process.Start/deser
 matryoshka boot boot.img           # boot/vendor_boot/vbmeta: ramdisk, cmdline, avb footer
+matryoshka sqlite app.db           # sqlite: schema, rows, wal overlay, sensitive cols
 ```
 
 aab works as a target for the normal path analysis too
@@ -299,6 +300,22 @@ missing avb footer. avb is reported, never verified, the
 output says that too. fixtures built byte by byte in
 tests/test_bootimg.py.
 
+sqlite too, every app ships one and i don't want to open an
+untrusted db with sqlite itself (triggers, views, its parser).
+so the file format, mine: header, btree pages, records with
+overflow reassembly, schema off page 1, columns out of the
+create table, row counts by walking the table btrees,
+page-type/freeblock/freelist accounting because deleted rows
+leave exactly that behind. the -wal sibling gets overlaid
+newest-frame-wins, otherwise a wal-mode db looks empty and the
+newest data is the part you wanted. sampled cell text gives
+url hosts, an email count and secret-shaped values redacted;
+row contents are not dumped, triage not exfiltration. free
+pages are counted, not carved, without-rowid rows are not
+counted, sqlcipher looks like garbage and gets said so.
+tests build real dbs with stdlib sqlite3, then read them back
+with only my parser.
+
 ## vs rea, since people ask
 
 rea is the big one. it drives real decompilers (hopper / ghidra /
@@ -310,8 +327,8 @@ matryoshka is the other end. zero deps, pure python, my own
 parsers and decoders, runs anywhere python runs, nothing to set
 up behind it. it does not decompile. what it does is the first
 pass: entry -> dangerous api paths with the data actually
-followed, native disassembly, pcap deep-dive, asar/electron, dotnet
-and boot-image first pass, in seconds, so you
+followed, native disassembly, pcap deep-dive, asar/electron, dotnet,
+boot-image and sqlite first pass, in seconds, so you
 know what's worth opening in a real decompiler. different job,
 not a smaller rea.
 

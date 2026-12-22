@@ -366,6 +366,24 @@ TOOLS = [
         "reported, signatures are NOT verified.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_sqlite",
+        "SQLite database triage with my own file-format parser "
+        "(header, btree pages, records with overflow "
+        "reassembly) -- the db is never opened by sqlite, so "
+        "triggers/views in an untrusted file do not run. "
+        "Schema (tables/views/indexes/triggers, columns from "
+        "CREATE TABLE, sensitive-column flags), row counts by "
+        "walking table btrees, page-type/freeblock/freelist "
+        "accounting (deleted content hints), user_version/"
+        "application_id/encoding, and the -wal sibling "
+        "overlaid newest-frame-wins so wal-mode dbs do not "
+        "look empty. Sampled cell text yields url hosts, "
+        "email count and redacted secret-shaped values; row "
+        "contents are not dumped. Free pages counted, not "
+        "carved; without-rowid rows not counted; sqlcipher "
+        "files error as no-magic.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -405,7 +423,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "disassemble", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
                  "analyze_asar", "analyze_jar", "analyze_dotnet",
-                 "analyze_boot")
+                 "analyze_boot", "analyze_sqlite")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -878,6 +896,9 @@ def _format_tool(name, path, args):
     if name == "analyze_boot":
         from .bootimg import analyze_boot
         return analyze_boot(path, limit=_limit(args))
+    if name == "analyze_sqlite":
+        from .sqlite import analyze_sqlite
+        return analyze_sqlite(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

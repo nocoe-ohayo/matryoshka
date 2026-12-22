@@ -221,7 +221,7 @@ class BootTest(unittest.TestCase):
             p.write_bytes(boot_v4())
             self.assertEqual(main(["boot", str(p)]), 0)
             self.assertEqual(main([str(p)]), 0)   # bare .img
-            self.assertEqual(len(TOOLS), 30)
+            self.assertEqual(len(TOOLS), 31)
             resp = handle({"jsonrpc": "2.0", "id": 1,
                            "method": "tools/call",
                            "params": {"name": "analyze_boot",
