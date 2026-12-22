@@ -101,7 +101,7 @@ class DotnetTest(unittest.TestCase):
             self.assertEqual(main(["dotnet", str(p) + ".nope"]), 1)
             names = [t["name"] for t in TOOLS]
             self.assertIn("analyze_dotnet", names)
-            self.assertEqual(len(TOOLS), 34)
+            self.assertEqual(len(TOOLS), 35)
             resp = handle({"jsonrpc": "2.0", "id": 1,
                            "method": "tools/call",
                            "params": {"name": "analyze_dotnet",

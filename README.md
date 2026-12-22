@@ -59,6 +59,7 @@ matryoshka strings app.apk https:// --xrefs   # who uses this string
 matryoshka search app.apk webview       # classes+methods+strings
 matryoshka class app.apk com.x.Main     # fields + methods
 matryoshka show app.apk com.x.Helper.run
+matryoshka decompile app.apk com.x.Helper.run
 matryoshka xrefs app.apk com.x.Helper.run
 matryoshka xrefs app.apk string:cmd
 ```
@@ -66,10 +67,15 @@ matryoshka xrefs app.apk string:cmd
 show prints pseudocode. bytecode with nicer names, registers,
 this/p0 labelled, switch cases resolved, invoke + move-result
 merged into an assignment. it is not jadx output and it says so
-on the first line. enough to confirm the extra really flows
-into exec, then you open exactly that method in jadx if you
-want readable java. `--json` on all of these, `--limit`,
-`--regex`.
+on the first line. decompile goes one step further: basic
+blocks, if/else and while and switch put back where the cfg
+shape is clear, constants and single-use temps folded in,
+new + <init> merged into new X(args). where the shape is not
+clear it falls back to goto + label instead of guessing, and
+try-catch is not restored. still registers, still not jadx.
+enough to confirm the extra really flows into exec, then you
+open exactly that method in jadx if you want readable java.
+`--json` on all of these, `--limit`, `--regex`.
 
 ## agent bit: skill + mcp
 
@@ -96,9 +102,9 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-34 tools: analyze_apk, tainted_paths, list_classes,
+35 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
-xrefs, target_info, manifest_info, resources, list_native_libs,
+decompile_method, xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
@@ -122,7 +128,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 243 tests,
+tests: `python3 -m unittest discover -s tests` — 254 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 

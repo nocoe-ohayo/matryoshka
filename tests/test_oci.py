@@ -227,7 +227,7 @@ class OciTest(unittest.TestCase):
             self.assertEqual(main(["oci", str(p) + ".nope"]), 1)
             names = [t["name"] for t in TOOLS]
             self.assertIn("analyze_oci", names)
-            self.assertEqual(len(TOOLS), 34)
+            self.assertEqual(len(TOOLS), 35)
             reply = handle({
                 "jsonrpc": "2.0", "id": 1,
                 "method": "tools/call",

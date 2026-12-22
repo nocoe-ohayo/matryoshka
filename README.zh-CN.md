@@ -57,15 +57,20 @@ matryoshka strings app.apk https:// --xrefs   # 谁在用这个字符串
 matryoshka search app.apk webview       # 类+方法+字符串一起搜
 matryoshka class app.apk com.x.Main     # 字段 + 方法
 matryoshka show app.apk com.x.Helper.run
+matryoshka decompile app.apk com.x.Helper.run
 matryoshka xrefs app.apk com.x.Helper.run
 matryoshka xrefs app.apk string:cmd
 ```
 
 show 打的是伪代码。字节码换了好读的名字，寄存器、this/p0
 标好了，switch 分支解开了，invoke + move-result 合成赋值。
-它不是 jadx 输出，第一行就写了。够确认 extra 真流进 exec，
-然后你再去 jadx 里只打开那一个方法看可读 java。
-这些都有 `--json`、`--limit`、`--regex`。
+它不是 jadx 输出，第一行就写了。decompile 再往前一步：
+基本块，cfg 形状清楚的地方把 if/else、while、switch 还原
+回来，常量和单用临时寄存器折进去，new + <init> 合成
+new X(args)。形状不清楚就退回 goto + label，不猜，
+try-catch 不还原。还是寄存器，还是不是 jadx。
+够确认 extra 真流进 exec，然后你再去 jadx 里只打开那一个
+方法看可读 java。这些都有 `--json`、`--limit`、`--regex`。
 
 ## agent 那部分：skill + mcp
 
@@ -91,9 +96,9 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-34 个工具：analyze_apk、tainted_paths、list_classes、
+35 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
-xrefs、target_info、manifest_info、resources、list_native_libs、
+decompile_method、xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
@@ -111,7 +116,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 243 个，
+测试：`python3 -m unittest discover -s tests` —— 254 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 

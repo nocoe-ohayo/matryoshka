@@ -149,6 +149,23 @@ TOOLS = [
                                   "(Ljava/lang/String;)V"}},
         required=("path", "query")),
     _tool(
+        "decompile_method",
+        "Structured pseudocode for one method: if/else, while "
+        "and switch restored where the control-flow shape is "
+        "clear, goto+label fallback where it is not, constants "
+        "and single-use temps folded in, new+<init> merged. "
+        "Still registers, still not jadx output, try-catch is "
+        "not restored. Query like com.x.Helper.run, proto "
+        "disambiguates overloads.",
+        {"path": _PATH,
+         "query": {"type": "string",
+                   "description": "method, e.g. com.x.Helper.run"},
+         "proto": {"type": "string",
+                   "description": "prototype to disambiguate "
+                                  "overloads, e.g. "
+                                  "(Ljava/lang/String;)V"}},
+        required=("path", "query")),
+    _tool(
         "xrefs",
         "Cross-references: callers and callees of a method like "
         "com.x.Helper.run, or, with a query like string:https://"
@@ -462,7 +479,8 @@ TOOLS = [
 ]
 
 _BROWSE_TOOLS = ("list_classes", "list_methods", "search_strings",
-                 "search", "class_info", "show_method", "xrefs")
+                 "search", "class_info", "show_method",
+                 "decompile_method", "xrefs")
 # tools backed by matryoshka.formats, imported lazily so a build
 # without it still serves the dex tools
 _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
@@ -1011,10 +1029,13 @@ def _call(name, args):
         return browser.search(_query(args), limit=_limit(args))
     if name == "class_info":
         return browser.class_info(_query(args))
-    if name == "show_method":
+    if name in ("show_method", "decompile_method"):
         proto = args.get("proto")
         if proto is not None and not isinstance(proto, str):
             raise DexError("proto must be a string")
+        if name == "decompile_method":
+            return browser.decompile(_query(args),
+                                     proto=proto or None)
         return browser.show(_query(args), proto=proto or None)
     return browser.xrefs(_query(args))
 

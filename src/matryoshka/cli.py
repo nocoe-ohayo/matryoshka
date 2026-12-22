@@ -454,7 +454,7 @@ applyFilter();fromHash();
 # control chars itself).
 
 _BROWSE_COMMANDS = ("classes", "methods", "strings", "search",
-                    "class", "show", "xrefs")
+                    "class", "show", "decompile", "xrefs")
 
 
 def _clean_block(text):
@@ -712,6 +712,24 @@ def _render_show(info, query):
     return "\n".join(lines)
 
 
+def _render_decompile(info, query):
+    if not isinstance(info, dict):
+        return _clean(info)
+    title = info.get("signature") or query
+    access = _access(info)
+    if access and access not in str(title):
+        title = f"{access} {title}"
+    lines = [_clean(title)]
+    skip = {"signature", "decompiled", "access", "access_flags",
+            "class", "class_descriptor", "name", "proto",
+            "descriptor", "instructions"}
+    lines += _extras(info, skip)
+    lines.append("")
+    code = info.get("decompiled")
+    lines.append(_clean_block(code) if code else "(no code)")
+    return "\n".join(lines)
+
+
 def _render_xrefs(info, query):
     if not isinstance(info, dict):
         return _clean(info)
@@ -754,6 +772,8 @@ def _render_browse(cmd, data, args):
         return _render_class(data, args.query)
     if cmd == "show":
         return _render_show(data, args.query)
+    if cmd == "decompile":
+        return _render_decompile(data, args.query)
     return _render_xrefs(data, args.query)
 
 
@@ -788,11 +808,15 @@ def _browse_main(cmd, argv):
             description="one class in detail: fields and methods")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
         ap.add_argument("query", help="class name, e.g. com.x.Main")
-    elif cmd == "show":
+    elif cmd in ("show", "decompile"):
         ap = argparse.ArgumentParser(
-            prog="matryoshka show",
+            prog=f"matryoshka {cmd}",
             description="pseudocode for one method, plus its "
-                        "callers/callees/strings/fields")
+                        "callers/callees/strings/fields"
+                        if cmd == "show" else
+                        "structured pseudocode for one method: "
+                        "if/while/switch restored where clear, "
+                        "goto fallback where not")
         ap.add_argument("target", help="apk, dex, or a directory of dex")
         ap.add_argument("query", help="method, e.g. com.x.Helper.run")
         ap.add_argument("--proto", metavar="PROTO", default=None,
@@ -829,6 +853,8 @@ def _browse_main(cmd, argv):
             data = browser.class_info(args.query)
         elif cmd == "show":
             data = browser.show(args.query, proto=args.proto)
+        elif cmd == "decompile":
+            data = browser.decompile(args.query, proto=args.proto)
         else:
             data = browser.xrefs(args.query)
     except (DexError, OSError, re.error, ImportError) as e:
@@ -1883,7 +1909,7 @@ def main(argv=None):
         prog="matryoshka",
         description="apk entry -> dangerous api paths, with dataflow",
         epilog="browse instead: matryoshka classes|methods|strings|"
-               "search|class|show|xrefs app.apk [...]; other "
+               "search|class|show|decompile|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
                "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc|oci "
                "target; "

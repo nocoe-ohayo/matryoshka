@@ -1,6 +1,6 @@
 ---
 name: matryoshka
-description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), analyze .NET assemblies (ECMA-335 metadata, P/Invoke, token-level IL entry->Process.Start/deserialization paths), inspect Android boot/vendor_boot/vbmeta images (ramdisk cpio, cmdline/bootconfig findings, AVB footer/descriptors), triage SQLite databases (own btree/record parser, WAL overlay, schema/row counts/sensitive columns, no sqlite open), inspect Go binaries (pclntab function names by package, buildinfo go version/module/deps/build settings, source-path leaks), triage Python .pyc/zipapp bytecode (own marshal parser, code tree, dangerous referenced names, const hosts/secrets, nothing executed), inspect Docker save / OCI image tars (config user/env/history, per-layer setuid/sensitive/whiteout listing, digest and diff_id verification), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/.dll/dylib/pcap/JS bundle/.asar/.jar/.war/.class/boot.img/vendor_boot.img/vbmeta.img/.db/.sqlite/go binary/.pyc/.pyz/image tar to audit or look inside and no heavy toolchain is installed. CLI + 34-tool MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), analyze .NET assemblies (ECMA-335 metadata, P/Invoke, token-level IL entry->Process.Start/deserialization paths), inspect Android boot/vendor_boot/vbmeta images (ramdisk cpio, cmdline/bootconfig findings, AVB footer/descriptors), triage SQLite databases (own btree/record parser, WAL overlay, schema/row counts/sensitive columns, no sqlite open), inspect Go binaries (pclntab function names by package, buildinfo go version/module/deps/build settings, source-path leaks), triage Python .pyc/zipapp bytecode (own marshal parser, code tree, dangerous referenced names, const hosts/secrets, nothing executed), inspect Docker save / OCI image tars (config user/env/history, per-layer setuid/sensitive/whiteout listing, digest and diff_id verification), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/.dll/dylib/pcap/JS bundle/.asar/.jar/.war/.class/boot.img/vendor_boot.img/vbmeta.img/.db/.sqlite/go binary/.pyc/.pyz/image tar to audit or look inside and no heavy toolchain is installed. CLI + 35-tool MCP server.
 ---
 
 # matryoshka
@@ -55,6 +55,7 @@ matryoshka strings app.apk [pattern]     # string table, --xrefs who uses it
 matryoshka search app.apk query          # classes+methods+strings at once
 matryoshka class app.apk com.x.Main      # fields + methods of one class
 matryoshka show app.apk com.x.Helper.run # pseudocode + callers/callees
+matryoshka decompile app.apk com.x.Helper.run # structured: if/while/switch restored
 matryoshka xrefs app.apk com.x.Helper.run
 matryoshka xrefs app.apk string:https://
 ```
@@ -62,8 +63,11 @@ matryoshka xrefs app.apk string:https://
 add `--json` to any of them, `--limit N`, `--regex` where a
 pattern is taken. pattern is substring, case-insensitive.
 
-show prints register-level pseudocode. it is NOT jadx output,
-no variable names, no structured control flow. good enough to
+show prints register-level pseudocode. decompile restores
+if/else/while/switch where the cfg shape is clear and falls
+back to goto+label where it is not; constants and single-use
+temps fold in, new+<init> merges. neither is jadx output, no
+variable recovery, try-catch is not restored. good enough to
 confirm "yes the extra flows into exec" or "no, constant".
 for readable java you still want jadx, matryoshka just tells you
 which 3 methods to open in it.
@@ -172,7 +176,7 @@ mcp has matching tools: target_info, manifest_info, resources,
 list_native_libs, analyze_native, native_strings, endpoints,
 analyze_binary, analyze_ipa, analyze_pcap, analyze_js,
 disassemble, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets (34 total).
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets (35 total).
 jar: tainted = source data reaches the sink on the operand
 stack (may-analysis); reachable-only and constant-arg are
 different claims, keep them separate. reflection/non-lambda

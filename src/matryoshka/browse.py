@@ -580,6 +580,22 @@ class Browser:
         })
         return out
 
+    def decompile(self, query, proto=None):
+        """structured version of show: if/while/switch restored
+        where the cfg shape is clear, goto+label where it is
+        not. still registers, still not jadx, try-catch is not
+        restored because code_item tries are not parsed."""
+        from .decompile import decompile_method
+        m = self._find_method(query, proto)
+        dex = self._dex_of[m.ref.key()]
+        out = self._method_dict(m)
+        out.update({
+            "registers": m.registers,
+            "ins": m.ins,
+            "decompiled": decompile_method(self, m, dex),
+        })
+        return out
+
     def xrefs(self, query):
         """method query -> callers/callees. "string:xxx" -> who
         loads that string. string match is exact if the exact
