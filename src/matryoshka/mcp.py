@@ -272,6 +272,28 @@ TOOLS = [
          "count": {"type": "integer", "default": 64,
                    "minimum": 1, "maximum": 2000}}),
     _tool(
+        "lift_native",
+        "Lift one native function (arm64 or x86-64) to pseudo-C: "
+        "arithmetic as assignments, cmp+branch as if/while where "
+        "the cfg shape allows, calls with the argument registers "
+        "that were just written, adrp+add and lea folded into "
+        "one address. Not a real decompiler: no types, registers "
+        "stay registers, argument counts are guessed, anything "
+        "not understood stays as asm(...) and stats report the "
+        "coverage. Same start rules as disassemble: symbol, "
+        "addr, or entry; lib picks a .so inside an apk.",
+        {"path": _PATH,
+         "symbol": {"type": "string",
+                    "description": "symbol to start at, e.g. JNI_OnLoad"},
+         "addr": {"type": "integer",
+                  "description": "virtual address to start at"},
+         "lib": {"type": "string",
+                 "description": "apk only: .so name substring"},
+         "arch": {"type": "string",
+                  "description": "arm64 or x86_64, raw code only"},
+         "count": {"type": "integer", "default": 512,
+                   "minimum": 1, "maximum": 2000}}),
+    _tool(
         "analyze_pcap_deep",
         "Deep pcap/pcapng analysis: bidirectional flows, TCP "
         "reassembly (out-of-order/retransmits/gaps), TLS "
@@ -487,7 +509,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "list_native_libs", "analyze_native",
                  "native_strings", "analyze_binary",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
-                 "disassemble", "analyze_pcap_deep",
+                 "disassemble", "lift_native", "analyze_pcap_deep",
                  "native_xrefs", "unpack_tree", "wasm_info",
                  "analyze_asar", "analyze_jar", "analyze_dotnet",
                  "analyze_boot", "analyze_sqlite", "analyze_go",
@@ -938,6 +960,17 @@ def _format_tool(name, path, args):
             count=count, arch=args.get("arch") or None,
             lib=args.get("lib") or None,
             cfg=bool(args.get("cfg")))
+    if name == "lift_native":
+        from .lift import lift_target
+        count = args.get("count", 512)
+        count = max(1, min(int(count), 2000)) \
+            if isinstance(count, int) else 512
+        return lift_target(
+            path, symbol=args.get("symbol") or None,
+            addr=args.get("addr") if isinstance(args.get("addr"), int)
+            else None,
+            count=count, arch=args.get("arch") or None,
+            lib=args.get("lib") or None)
     if name == "native_xrefs":
         from .native_xref import analyze_native_xrefs
         r = analyze_native_xrefs(path, lib=args.get("lib") or None)

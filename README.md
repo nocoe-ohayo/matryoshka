@@ -102,11 +102,11 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-35 tools: analyze_apk, tainted_paths, list_classes,
+36 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 decompile_method, xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
-analyze_ipa, analyze_pcap, analyze_js, disassemble,
+analyze_ipa, analyze_pcap, analyze_js, disassemble, lift_native,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
 analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets.
 parsed apk is cached
@@ -128,7 +128,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 254 tests,
+tests: `python3 -m unittest discover -s tests` — 287 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -150,6 +150,7 @@ matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
 matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 decoder, mine
 matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
+matryoshka lift libfoo.so --symbol JNI_OnLoad   # pseudo-c, coverage counted
 matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
 matryoshka funcs libfoo.so         # native functions: callers, callees, string xrefs
 matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
@@ -175,7 +176,14 @@ native disassembly is real now: arm64 and x86-64 decoders
 written from scratch, plt/symbol names on call targets,
 unknown encodings come out as .inst/db instead of crashing.
 checked against llvm-objdump on a 973k-instruction .text:
-0.021% unknown. it is a decoder, not a decompiler, no lifting.
+0.021% unknown. lift goes one step past the decoder: pseudo-c
+for one function, arithmetic as assignments, cmp+branch as
+if/while where the cfg shape allows, calls with the argument
+registers that were just written, adrp+add and lea folded.
+not a real decompiler, no types, registers stay registers,
+argument counts are guessed, and whatever does not lift stays
+in the output as asm("...") with a coverage count on top.
+on /bin/ls entry, 289/300 instructions lifted.
 
 `--cfg` splits the window you asked for into basic blocks:
 leaders are branch/call targets and whatever sits right after
@@ -393,9 +401,10 @@ boot-image and sqlite first pass, in seconds, so you
 know what's worth opening in a real decompiler. different job,
 not a smaller rea.
 
-boundaries, plainly: the disassembler is a decoder, not a
-decompiler. the cfg is linear-scan over the window you asked
-for, not control-flow recovery, and there is no lifting.
+boundaries, plainly: decompile/lift are structured
+pseudocode, not jadx/ghidra output. no variable or type
+recovery, try-catch is not restored, native argument counts
+are guessed, and the cfg is over the window you asked for.
 unknown encodings come out as .inst/db instead of a guess. pcap deep is
 not wireshark: no decryption, tcp reassembly is best-effort on
 what got captured, dns tunnel scores are heuristics, not proof.

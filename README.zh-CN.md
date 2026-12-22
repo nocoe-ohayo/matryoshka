@@ -96,11 +96,11 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-35 个工具：analyze_apk、tainted_paths、list_classes、
+36 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 decompile_method、xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
-analyze_ipa、analyze_pcap、analyze_js、disassemble、
+analyze_ipa、analyze_pcap、analyze_js、disassemble、lift_native、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
 analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、analyze_go、analyze_pyc、analyze_oci、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
@@ -116,7 +116,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 254 个，
+测试：`python3 -m unittest discover -s tests` —— 287 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -138,6 +138,7 @@ matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad
 matryoshka disasm libfoo.so --count 200        # arm64 + x86-64 解码器，我写的
 matryoshka disasm /bin/ls --addr 0x6d30
 matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
+matryoshka lift libfoo.so --symbol JNI_OnLoad   # 伪 c，覆盖率计数
 matryoshka js bundle.js            # url、endpoint、密钥（打码）、框架
 matryoshka funcs libfoo.so         # native 函数：谁调用谁、碰了哪些字符串
 matryoshka unpack firmware.bin     # 递归解包 + 嵌入文件雕刻
@@ -161,7 +162,12 @@ xapk/apks 会打开看 info/native。dex 035-041 和 compact dex
 native 反汇编是真的了：arm64 和 x86-64 解码器从零写的，
 调用目标带 plt/符号名，未知编码出 .inst/db 不崩。
 拿 97.3 万条指令的 .text 跟 llvm-objdump 对过：
-未知 0.021%。它是解码器，不是反编译器，没 lifting。
+未知 0.021%。lift 再往前一步：一个函数的伪 c，算术变
+赋值，cfg 形状允许的地方 cmp+分支变 if/while，调用带上
+刚写过的参数寄存器，adrp+add 和 lea 折成一个地址。
+不是真反编译器，没类型，寄存器还是寄存器，参数个数是
+猜的，lift 不了的留在输出里写 asm("...")，上面有覆盖率
+计数。/bin/ls 入口 289/300 条 lift 成功。
 
 `--cfg` 把你要的窗口切成基本块：leader 是分支/调用目标和
 分支或 ret 后面紧跟的那条，边标 fallthrough / branch / call，
@@ -322,13 +328,15 @@ ghidra / ida），覆盖 native / electron / .net / android /
 
 matryoshka 是另一头。零依赖，纯 python，我自己的解析器和
 解码器，有 python 的地方就能跑，后面不用搭任何东西。
-它不反编译。它做的是第一遍：入口 -> 危险 api 路径且数据
+它不是真反编译器，decompile 和 lift 是第一遍的结构化
+伪代码，带 goto/asm 回退。它做的是第一遍：入口 -> 危险 api 路径且数据
 真追了、native 反汇编、pcap 深挖、asar/electron 第一遍，
 几秒钟，让你知道什么
 值得在真反编译器里打开。活儿不一样，不是缩小版 rea。
 
-边界，直说：反汇编器是解码器，不是反编译器。cfg 是对
-你要的窗口做线性扫描，不是控制流恢复，也没 lifting。
+边界，直说：decompile/lift 是结构化伪代码，不是
+jadx/ghidra 输出。没变量/类型恢复，try-catch 不还原，
+native 参数个数是猜的，cfg 是对你要的窗口算的。
 未知编码出 .inst/db，不猜。pcap 深度不是 wireshark：
 不解密，tcp 重组是抓到多少算多少的尽力而为，dns 隧道分
 是启发式，不是证据。污点路径会过近似，docs/benchmark.md

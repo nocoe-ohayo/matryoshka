@@ -1,6 +1,6 @@
 ---
 name: matryoshka
-description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), analyze .NET assemblies (ECMA-335 metadata, P/Invoke, token-level IL entry->Process.Start/deserialization paths), inspect Android boot/vendor_boot/vbmeta images (ramdisk cpio, cmdline/bootconfig findings, AVB footer/descriptors), triage SQLite databases (own btree/record parser, WAL overlay, schema/row counts/sensitive columns, no sqlite open), inspect Go binaries (pclntab function names by package, buildinfo go version/module/deps/build settings, source-path leaks), triage Python .pyc/zipapp bytecode (own marshal parser, code tree, dangerous referenced names, const hosts/secrets, nothing executed), inspect Docker save / OCI image tars (config user/env/history, per-layer setuid/sensitive/whiteout listing, digest and diff_id verification), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/.dll/dylib/pcap/JS bundle/.asar/.jar/.war/.class/boot.img/vendor_boot.img/vbmeta.img/.db/.sqlite/go binary/.pyc/.pyz/image tar to audit or look inside and no heavy toolchain is installed. CLI + 35-tool MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, JS bundles (endpoints/secrets/frameworks), and Electron .asar archives (integrity verification, webPreferences/IPC security scan), analyze Java jar/war/class (entries/endpoints, operand-stack taint to exec/deserialization/sql/jndi), analyze .NET assemblies (ECMA-335 metadata, P/Invoke, token-level IL entry->Process.Start/deserialization paths), inspect Android boot/vendor_boot/vbmeta images (ramdisk cpio, cmdline/bootconfig findings, AVB footer/descriptors), triage SQLite databases (own btree/record parser, WAL overlay, schema/row counts/sensitive columns, no sqlite open), inspect Go binaries (pclntab function names by package, buildinfo go version/module/deps/build settings, source-path leaks), triage Python .pyc/zipapp bytecode (own marshal parser, code tree, dangerous referenced names, const hosts/secrets, nothing executed), inspect Docker save / OCI image tars (config user/env/history, per-layer setuid/sensitive/whiteout listing, digest and diff_id verification), and diff two APK versions (new permissions/exported components/tainted paths/hosts/native libs, changed methods by bytecode+shape hash). Use when given an APK/dex/AAB/IPA/.so/.exe/.dll/dylib/pcap/JS bundle/.asar/.jar/.war/.class/boot.img/vendor_boot.img/vbmeta.img/.db/.sqlite/go binary/.pyc/.pyz/image tar to audit or look inside and no heavy toolchain is installed. CLI + 36-tool MCP server.
 ---
 
 # matryoshka
@@ -140,6 +140,7 @@ matryoshka ipa app.ipa            # bundle, mach-o, frameworks, provisioning
 matryoshka pcap cap.pcap          # deep: flows/reassembly/tls certs/h2 hpack/dns tunnel scores
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad   # arm64/x86-64 disassembly
 matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad --cfg   # basic blocks/edges, linear scan
+matryoshka lift lib.so --symbol JNI_OnLoad   # pseudo-c, asm() fallback counted
 matryoshka js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
 matryoshka funcs lib.so           # native functions, callers/callees, string xrefs
 matryoshka unpack firmware.bin    # recursive unpack + embedded carving, hard limits
@@ -156,8 +157,10 @@ matryoshka oci image.tar           # docker save/oci layout: config, layers, dig
 ```
 
 all take --json. aab is a normal analysis target too.
-native disassembly is a real arm64/x86-64 decoder (not a
-decompiler); pcap is deep (reassembly/tls/h2/dns-tunnel)
+native disassembly is a real arm64/x86-64 decoder; lift
+turns one function into pseudo-c (if/while where clear, asm()
+fallback with coverage counted, argument counts guessed,
+not a real decompiler); pcap is deep (reassembly/tls/h2/dns-tunnel)
 but encrypted payloads stay encrypted; js = triage.
 asar: integrity hashes verified against the bytes, js scanned
 with comments/strings masked (regex, not an ast); non-literal
@@ -175,8 +178,8 @@ aab permissions are a labelled heuristic string scan.
 mcp has matching tools: target_info, manifest_info, resources,
 list_native_libs, analyze_native, native_strings, endpoints,
 analyze_binary, analyze_ipa, analyze_pcap, analyze_js,
-disassemble, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets (35 total).
+disassemble, lift_native, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets (36 total).
 jar: tainted = source data reaches the sink on the operand
 stack (may-analysis); reachable-only and constant-arg are
 different claims, keep them separate. reflection/non-lambda

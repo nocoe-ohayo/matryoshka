@@ -875,7 +875,7 @@ def _browse_main(cmd, argv):
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
                     "asar", "jar", "dotnet", "boot", "sqlite", "go", "pyc",
-                    "oci")
+                    "oci", "lift")
 
 
 def _render_diff(data, limit=100):
@@ -1679,6 +1679,23 @@ def _render_oci(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_lift(data):
+    if not isinstance(data, dict):
+        return _clean(data)
+    lines = []
+    st = data.get("stats") or {}
+    if st:
+        lines.append(
+            f"{_clean(data.get('name'))}  {_clean(data.get('arch'))}  "
+            f"{st.get('lifted')}/{st.get('instructions')} lifted, "
+            f"{st.get('asm_fallback')} asm fallback "
+            f"({st.get('coverage_pct')}%)")
+        lines.append("")
+    code = data.get("pseudocode")
+    lines.append(_clean_block(code) if code else "(no code)")
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1687,17 +1704,18 @@ def _format_main(cmd, argv):
                     help="native: only strings matching this")
     ap.add_argument("--limit", type=int, default=100)
     ap.add_argument("--symbol", default=None,
-                    help="disasm: symbol to start at, e.g. JNI_OnLoad")
+                    help="disasm/lift: symbol to start at, e.g. JNI_OnLoad")
     ap.add_argument("--addr", default=None,
-                    help="disasm: virtual address to start at (0x.. ok)")
+                    help="disasm/lift: virtual address to start at (0x.. ok)")
     ap.add_argument("--offset", default=None,
                     help="disasm: file offset to start at (0x.. ok)")
-    ap.add_argument("--count", type=int, default=64,
-                    help="disasm: instructions to print (default 64)")
+    ap.add_argument("--count", type=int, default=None,
+                    help="disasm/lift: instructions (default 64, "
+                         "lift 512)")
     ap.add_argument("--arch", default=None,
                     help="disasm: arm64 or x86_64 (raw code needs it)")
     ap.add_argument("--lib", default=None,
-                    help="disasm/funcs: which .so in an apk, "
+                    help="disasm/lift/funcs: which .so in an apk, "
                          "substring")
     ap.add_argument("--cfg", action="store_true",
                     help="disasm: basic blocks + edges over the "
@@ -1705,7 +1723,7 @@ def _format_main(cmd, argv):
     ap.add_argument("--shallow", action="store_true",
                     help="pcap: old counts-only summary")
     args = ap.parse_args(argv)
-    if args.count < 0:
+    if args.count is not None and args.count < 0:
         ap.error("--count must be >= 0")
     try:
         from . import formats as F
@@ -1751,8 +1769,19 @@ def _format_main(cmd, argv):
             num = lambda v: int(v, 0) if v is not None else None
             data = disassemble_target(
                 args.target, symbol=args.symbol, addr=num(args.addr),
-                offset=num(args.offset), count=args.count,
+                offset=num(args.offset), count=args.count or 64,
                 arch=args.arch, lib=args.lib, cfg=args.cfg)
+            if data.get("error"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
+        elif cmd == "lift":
+            from .lift import lift_target
+            num = lambda v: int(v, 0) if v is not None else None
+            data = lift_target(
+                args.target, symbol=args.symbol, addr=num(args.addr),
+                count=args.count or 512, arch=args.arch,
+                lib=args.lib)
             if data.get("error"):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)
@@ -1831,6 +1860,8 @@ def _format_main(cmd, argv):
                              default=str))
         elif cmd == "disasm":
             print(_render_disasm(data))
+        elif cmd == "lift":
+            print(_render_lift(data))
         elif cmd == "funcs":
             print(_render_funcs(data, args.limit))
         elif cmd == "unpack":
@@ -1911,7 +1942,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|decompile|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc|oci "
+               "disasm|lift|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc|oci "
                "target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "
