@@ -519,5 +519,67 @@ class RealSampleTest(unittest.TestCase):
         self.assertGreater(known / len(r["instructions"]), 0.8)
 
 
+class FuzzRegressionTest(unittest.TestCase):
+    """2026-12-22 fuzz 轮抓的: 畸形输入不能崩、不能拖死、错误要干净"""
+
+    def test_mutated_containers_never_traceback(self):
+        rng = random.Random(99)
+        elf = make_elf(b"\xc0\x03\x5f\xd6" * 16, "arm64")
+        import io
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("lib/arm64-v8a/libfoo.so", elf)
+        seeds = [elf, buf.getvalue(),
+                 struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6,
+                             3, 200, 0, 0) + bytes(400)]
+        for seed in seeds:
+            for _ in range(600):
+                b = bytearray(seed)
+                for _ in range(rng.randrange(1, 16)):
+                    if not b:
+                        break
+                    i = rng.randrange(len(b))
+                    b[i] = rng.randrange(256)
+                if rng.random() < 0.3 and len(b) > 8:
+                    b = b[:rng.randrange(1, len(b))]
+                r = disassemble_target(bytes(b), count=64)
+                self.assertIsInstance(r, dict)
+                if r["error"]:
+                    # 错误是人话, 不漏内部异常类名
+                    self.assertNotRegex(
+                        r["error"],
+                        r"^(ValueError|BadZipFile|struct\.error|"
+                        r"IndexError|KeyError|OverflowError):")
+
+    def test_macho_lying_nsects_capped_by_cmdsize(self):
+        seg = struct.pack("<II", 0x19, 72) + b"__TEXT" + bytes(10) \
+            + struct.pack("<QQQQIII", 0x100000000, 0x10000, 0,
+                          0x10000, 7, 5, 1024) + struct.pack("<I", 0)
+        blob = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6,
+                           2000, 72 * 2000, 0, 0) + seg * 2000
+        t0 = time.time()
+        r = disassemble_target(blob)
+        self.assertLess(time.time() - t0, 5)
+        self.assertIsInstance(r, dict)
+
+    def test_zip_head_scan_does_not_decompress_everything(self):
+        import io
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for i in range(10):
+                z.writestr(f"assets/f{i}.bin", b"\0" * (20 << 20))
+        t0 = time.time()
+        r = disassemble_target(buf.getvalue())
+        self.assertLess(time.time() - t0, 5)
+        self.assertIn("no native library", r["error"])
+
+    def test_bad_arg_types_are_errors_not_crashes(self):
+        elf = make_elf(b"\xc0\x03\x5f\xd6" * 4, "arm64")
+        for kw in ({"symbol": 123}, {"addr": "0x1000"},
+                   {"count": "many"}, {"lib": b"x"}):
+            r = disassemble_target(elf, **kw)
+            self.assertTrue(r["error"], kw)
+
+
 if __name__ == "__main__":
     unittest.main()

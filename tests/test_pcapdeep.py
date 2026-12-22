@@ -454,5 +454,82 @@ class TestContainersAndBadInput(unittest.TestCase):
         self.assertNotIn("hunter2xx", json.dumps(result))
 
 
+class TestFuzzRegressions(unittest.TestCase):
+    """2026-12-22 fuzz 轮: 畸形抓包不能崩、不能拖死、明细有上限"""
+
+    def test_mutated_pcaps_never_crash(self):
+        import random
+        rng = random.Random(4242)
+        pkts = handshake(cport=51000, sport=443)
+        pkts.append((BASE_TS + 0.03, tcp_pkt(
+            CLIENT, SERVER, 51000, 443, 1001, ack=2001,
+            payload=client_hello())))
+        pkts.append((BASE_TS + 0.04, tcp_pkt(
+            SERVER, CLIENT, 443, 51000, 2001, ack=2000,
+            payload=server_hello())))
+        seed = pcap(pkts)
+        for _ in range(800):
+            b = bytearray(seed)
+            for _ in range(rng.randrange(1, 20)):
+                i = rng.randrange(len(b))
+                b[i] = rng.randrange(256)
+            if rng.random() < 0.3:
+                b = b[:rng.randrange(24, len(b))]
+            try:
+                result = analyze_pcap_deep(bytes(b))
+                json.dumps(result)
+            except PcapDeepError:
+                pass
+
+    def test_many_small_tcp_segments_not_quadratic(self):
+        pkts = handshake(cport=51001, sport=80)
+        for i in range(20000):
+            pkts.append((BASE_TS + i * 0.0001, tcp_pkt(
+                CLIENT, SERVER, 51001, 80, 1001 + i, ack=2001,
+                payload=b"x")))
+        t0 = time.time()
+        result = analyze_pcap_deep(pcap(pkts))
+        # 修之前 O(n^2) 要几十秒; 给足余量只防回归到平方级
+        self.assertLess(time.time() - t0, 20)
+        self.assertEqual(result["flows"][0]["bytes"]["a_to_b"], 20000)
+
+    def test_gzip_bomb_preview_capped(self):
+        co = zlib.compressobj(9, wbits=31)
+        body = co.compress(b"A" * (50 << 20)) + co.flush()
+        resp = (b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n"
+                b"Content-Length: " + str(len(body)).encode()
+                + b"\r\n\r\n" + body)
+        pkts = handshake(cport=51002, sport=80)
+        pkts.append((BASE_TS + 0.03, tcp_pkt(
+            CLIENT, SERVER, 51002, 80, 1001, ack=2001,
+            payload=b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")))
+        seq = 2001
+        for i in range(0, len(resp), 1400):
+            chunk = resp[i:i + 1400]
+            pkts.append((BASE_TS + 0.04 + i * 1e-6, tcp_pkt(
+                SERVER, CLIENT, 80, 51002, seq, ack=1030,
+                payload=chunk)))
+            seq += len(chunk)
+        result = analyze_pcap_deep(pcap(pkts))
+        previews = [m["body_preview"] for m in result["http"]]
+        self.assertTrue(previews)
+        self.assertLessEqual(max(len(x) for x in previews), 200)
+
+    def test_tls_alert_details_capped(self):
+        stream = b"\x15\x03\x03\x00\x02\x02\x28" * 5000
+        pkts = handshake(cport=51003, sport=443)
+        seq = 1001
+        for i in range(0, len(stream), 1400):
+            chunk = stream[i:i + 1400]
+            pkts.append((BASE_TS + 0.03 + i * 1e-6, tcp_pkt(
+                CLIENT, SERVER, 51003, 443, seq, ack=2001,
+                payload=chunk)))
+            seq += len(chunk)
+        result = analyze_pcap_deep(pcap(pkts))
+        self.assertEqual(result["tls"][0]["alerts"], 5000)
+        self.assertLessEqual(
+            len(result["tls"][0].get("alert_details", [])), 100)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -118,7 +118,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 99 tests,
+tests: `python3 -m unittest discover -s tests` — 107 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -162,6 +162,32 @@ expiry), http/1, http/2 frames with hpack decoding
 scores, findings for cleartext creds / old tls / expired
 certs / port scans. encrypted payloads stay encrypted,
 obviously. js is still bundle triage not a deobfuscator.
+
+## vs rea, since people ask
+
+rea is the big one. it drives real decompilers (hopper / ghidra /
+ida) for your agent, covers native / electron / .net / android /
+firmware, runs on mac and linux with node. if you want readable
+pseudocode and a full investigation, use that. it's good at it.
+
+matryoshka is the other end. zero deps, pure python, my own
+parsers and decoders, runs anywhere python runs, nothing to set
+up behind it. it does not decompile. what it does is the first
+pass: entry -> dangerous api paths with the data actually
+followed, native disassembly, pcap deep-dive, in seconds, so you
+know what's worth opening in a real decompiler. different job,
+not a smaller rea.
+
+boundaries, plainly: the disassembler is a decoder, not a
+decompiler. no control-flow recovery, no lifting, unknown
+encodings come out as .inst/db instead of a guess. pcap deep is
+not wireshark: no decryption, tcp reassembly is best-effort on
+what got captured, dns tunnel scores are heuristics, not proof.
+taint paths over-approximate, docs/benchmark.md has the
+precision/recall numbers. malformed files are supposed to become
+warnings or a clean error, never a traceback or a hang: the
+decoders and pcap parsers get fuzzed against mutated real
+samples, and what that found lives in tests as regressions.
 
 want to see it hit something: examples/vuln-demo builds a
 deliberately vulnerable apk (exported activity -> intent

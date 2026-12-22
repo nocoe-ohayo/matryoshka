@@ -2346,6 +2346,8 @@ def _x86_vex(x, first):
 
 def decode_x86_64(code, addr):
     """decode one x86-64 instruction from the front of code"""
+    if not isinstance(code, (bytes, bytearray, memoryview)):
+        raise DisasmError("decode_x86_64 needs bytes")
     if not code:
         raise DisasmError("decode_x86_64 needs at least one byte")
     code = bytes(code)
@@ -2395,6 +2397,10 @@ def disassemble(code, arch, base=0, count=None):
     arch = _norm_arch(arch)
     if arch is None:
         raise DisasmError("disassemble needs an arch")
+    if not isinstance(code, (bytes, bytearray, memoryview)):
+        raise DisasmError("disassemble needs bytes")
+    if count is not None:
+        count = max(0, min(int(count), 1_000_000))
     code = bytes(code)
     out = []
     if arch == "arm64":
@@ -2472,9 +2478,12 @@ class _Target:
 def _cstr(blob, off, end=None):
     if off < 0 or off >= len(blob):
         return ""
-    stop = blob.find(b"\0", off, end if end is not None else len(blob))
+    # 名字给上限: 畸形 strtab 没 NUL 时, 20 万个符号每个复制 1mb
+    # 名字就是内存炸弹 (fuzz 思路抓的). 真 mangled 名也很少过 8k
+    limit = min(end if end is not None else len(blob), off + 8192)
+    stop = blob.find(b"\0", off, limit)
     if stop < 0:
-        stop = len(blob)
+        stop = limit
     return blob[off:stop].decode("utf-8", "replace")
 
 
@@ -2539,7 +2548,7 @@ def _parse_elf_target(blob, name):
         for sh in sections:
             if sh.get("name") != want or not sh["size"]:
                 continue
-            entsize = sh["entsize"] or 24
+            entsize = max(sh["entsize"] or 24, 24)
             str_sh = sections[sh["link"]] \
                 if 0 <= sh["link"] < len(sections) else None
             if str_sh is None:
@@ -2601,7 +2610,7 @@ def _elf_plt_symbols(t, sections, pre):
     s_off = str_sh["offset"]
     s_end = min(len(t.blob), s_off + str_sh["size"])
     names = {}
-    entsize = dynsym["entsize"] or 24
+    entsize = max(dynsym["entsize"] or 24, 24)
     for i in range(min(dynsym["size"] // entsize, 200000)):
         pos = dynsym["offset"] + i * entsize
         if pos + 24 > len(t.blob):
@@ -2609,7 +2618,8 @@ def _elf_plt_symbols(t, sections, pre):
         name_off = struct.unpack_from(pre + "I", t.blob, pos)[0]
         names[i] = _cstr(t.blob, s_off + name_off, s_end)
     is_rela = rela["name"] == ".rela.plt"
-    rent = rela["entsize"] or (24 if is_rela else 16)
+    rent = max(rela["entsize"] or (24 if is_rela else 16),
+               24 if is_rela else 16)
     # plt0 is one entry on x86-64, two on arm64 (32 bytes).
     # .plt.sec (ibt binaries) has no plt0 and is what calls hit.
     bases = [(plt["addr"], 32 if t.arch == "arm64" else 16)]
@@ -2702,7 +2712,11 @@ def _parse_macho_target(blob, name, want_arch=None):
                 t.ranges.append((vmaddr, fileoff, filesize,
                                  segname == "__TEXT", segname))
             sp = pos + 72
-            for _i in range(min(nsects, 1024)):
+            # section 记录在 cmd 里面, nsects 超过 cmdsize 装得下
+            # 的数量就是撒谎: 不限的话一个 200kb 畸形文件能刷出
+            # 百万个 range (fuzz 抓的)
+            max_sects = max(0, (cmdsize - 72) // 80)
+            for _i in range(min(nsects, 1024, max_sects)):
                 if sp + 80 > len(blob):
                     break
                 sectname = _cstr(blob[sp:sp + 16], 0)
@@ -2828,12 +2842,28 @@ def _sniff(blob, name, want_arch=None):
     return None
 
 
+_ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError,
+               NotImplementedError, EOFError, ValueError, OSError)
+
+
+def _zip_read(zf, info, cap=256 << 20):
+    """read one entry, capped. zip 头里的 size 是会撒谎的"""
+    try:
+        with zf.open(info) as fh:
+            data = fh.read(cap + 1)
+    except _ZIP_ERRORS as e:
+        raise DisasmError(f"bad zip entry {info.filename}: {e}")
+    if len(data) > cap:
+        raise DisasmError(f"{info.filename} too big to disassemble")
+    return data
+
+
 def _zip_target(blob, name, lib, want_arch):
     """apk/aab/ipa: find a native lib inside and parse that"""
     import io
     try:
         zf = zipfile.ZipFile(io.BytesIO(blob))
-    except zipfile.BadZipFile as e:
+    except _ZIP_ERRORS as e:
         raise DisasmError(f"not a zip/apk: {e}")
     entries = [i for i in zf.infolist() if not i.is_dir()]
     sos = [i for i in entries if i.filename.lower().endswith(".so")]
@@ -2857,10 +2887,16 @@ def _zip_target(blob, name, lib, want_arch):
                         f"({len(sos)} .so files in archive)")
     else:
         info = None
-        for i in entries:
-            if i.file_size > (256 << 20):
+        for i in entries[:10000]:
+            if i.file_size > (256 << 20) or not i.file_size:
                 continue
-            head = zf.read(i.filename)[:4] if i.file_size else b""
+            # 只读头 4 字节. 以前 zf.read() 整条解压再切片,
+            # 一个塞满零的 apk 就能让它解压几个 gb (fuzz 抓的)
+            try:
+                with zf.open(i) as fh:
+                    head = fh.read(4)
+            except _ZIP_ERRORS:
+                continue
             if head[:4] == b"\x7fELF" or head in (
                     b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
                 info = i
@@ -2870,7 +2906,7 @@ def _zip_target(blob, name, lib, want_arch):
         warnings.append(f"no .so in archive, using {info.filename}")
     if info.file_size > (256 << 20):
         raise DisasmError(f"{info.filename} too big to disassemble")
-    inner = zf.read(info.filename)
+    inner = _zip_read(zf, info)
     t = _sniff(inner, info.filename, want_arch)
     if t is None:
         raise DisasmError(f"{info.filename} isn't elf/mach-o/pe")
@@ -2897,6 +2933,16 @@ def disassemble_target(path, symbol=None, addr=None, count=64,
               "symbol": symbol, "instructions": [], "warnings": [],
               "error": None}
     try:
+        for _nm, _v in (("symbol", symbol), ("lib", lib),
+                        ("arch", arch)):
+            if _v is not None and not isinstance(_v, str):
+                raise DisasmError(f"{_nm} must be a string")
+        for _nm, _v in (("addr", addr), ("offset", offset)):
+            if _v is not None and not isinstance(_v, int):
+                raise DisasmError(f"{_nm} must be an integer")
+        if not isinstance(count, int):
+            raise DisasmError("count must be an integer")
+        count = max(1, min(count, 100000))
         want_arch = _norm_arch(arch) if arch else None
         if isinstance(path, (bytes, bytearray)):
             blob, name = bytes(path), "<bytes>"

@@ -10,6 +10,7 @@ formats.parse_pcap 是浅汇总 (数一数 dns 名 / sni), 这个是往下再挖
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import ipaddress
 import math
@@ -275,23 +276,32 @@ def _feed_tcp(flow, direction, ts, seg, idx, warnings):
         base = (anchor + 1) & 0xFFFFFFFF if anchor is not None else seq
         start = _rel_seq(seq, base)
         end = start + len(payload)
-        overlap = any(start < e and s < end
-                      for s, e in flow.seen_intervals[direction])
+        # seen_intervals 是合并过的有序不交区间. 以前每包全表扫描+
+        # 排序, 3 万个小分段的流能跑一分钟 (fuzz 抓的), 现在 bisect
+        # 只看邻居, 顺序流永远只有 1 个区间.
+        ivs = flow.seen_intervals[direction]
+        i = bisect.bisect_right(ivs, (start, 1 << 62))
+        overlap = (i > 0 and ivs[i - 1][1] > start) or \
+            (i < len(ivs) and ivs[i][0] < end)
         # 连续已收到到哪了, 跳过它就是乱序, 回头填洞也是乱序
-        contiguous = 0
-        for s, e in sorted(flow.seen_intervals[direction]):
-            if s <= contiguous:
-                contiguous = max(contiguous, e)
+        contiguous = ivs[0][1] if ivs and ivs[0][0] <= 0 else 0
         if overlap:
             flow.retrans[direction] += 1
         elif start > contiguous or (
                 flow.max_end[direction] is not None
                 and end <= flow.max_end[direction]):
             flow.out_of_order[direction] += 1
-        flow.seen_intervals[direction].append((start, end))
-        if len(flow.seen_intervals[direction]) > 50_000:
-            flow.seen_intervals[direction] = \
-                flow.seen_intervals[direction][-10_000:]
+        # 合并插入. 不交区间太多 (每包一个洞的畸形流) 就冻结跟踪,
+        # 后面的重传计数是下限, 总比被拖死强
+        if len(ivs) < 8192 or overlap:
+            lo = i - 1 if i > 0 and ivs[i - 1][1] >= start else i
+            hi = lo
+            ns, ne = start, end
+            while hi < len(ivs) and ivs[hi][0] <= ne:
+                ns = min(ns, ivs[hi][0])
+                ne = max(ne, ivs[hi][1])
+                hi += 1
+            ivs[lo:hi] = [(ns, ne)]
         flow.max_end[direction] = end if flow.max_end[direction] is None \
             else max(flow.max_end[direction], end)
 
@@ -329,22 +339,19 @@ def _reassemble(flow, max_stream_bytes):
             if off >= span:
                 continue
             chunk = payload[:span - off]
-            for i, byte in enumerate(chunk):
-                if not filled[off + i]:
-                    buf[off + i] = byte
-                    filled[off + i] = 1
+            seg = filled[off:off + len(chunk)]
+            if not any(seg):            # 没重叠, 整片贴 (C 速度)
+                buf[off:off + len(chunk)] = chunk
+                filled[off:off + len(chunk)] = b"\x01" * len(chunk)
+            elif not all(seg):          # 部分重叠才逐字节, 先到为准
+                for i, byte in enumerate(chunk):
+                    if not filled[off + i]:
+                        buf[off + i] = byte
+                        filled[off + i] = 1
         # 缺口: filled 里连续的 0 段 (末尾没填的不算, span 本来就是到最后)
-        gaps, i = [], 0
-        while i < span:
-            if not filled[i]:
-                j = i
-                while j < span and not filled[j]:
-                    j += 1
-                if j < span:
-                    gaps.append([i, j - i])
-                i = j
-            else:
-                i += 1
+        gaps = [[m.start(), m.end() - m.start()]
+                for m in re.finditer(rb"\x00+", bytes(filled))
+                if m.end() < span]
         flow.streams[d] = bytes(buf)
         flow.gaps[d] = gaps[:100]
 
@@ -802,7 +809,8 @@ def _analyze_tls(flow, warnings):
             pos += 5 + rlen
             if rtype == 21:
                 entry["alerts"] += 1
-                if len(body) >= 2:
+                if len(body) >= 2 and \
+                        len(entry.get("alert_details", ())) < 100:
                     entry.setdefault("alert_details", []).append(
                         {"level": body[0], "description": body[1]})
             elif rtype == 20:
@@ -839,8 +847,11 @@ def _analyze_tls(flow, warnings):
                         if not ders and not tls13:
                             ders = _certs_from_handshake(msg, True)
                         for der in ders:
+                            if len(entry["certificates"]) >= 64:
+                                entry["certificates_truncated"] = True
+                                break
                             cert = _parse_certificate(der)
-                            if "error" in cert:
+                            if "error" in cert and len(warnings) < 200:
                                 warnings.append(
                                     f"flow {flow.fid}: {cert['error']}")
                             entry["certificates"].append(cert)
@@ -931,17 +942,17 @@ def _body_preview(body, headers):
         return ""
     data = body
     enc = headers.get("content-encoding", "").lower()
-    if "gzip" in enc:
+    # preview 只要 200 字, 解压给上限: 1mb 的 gzip 能胀到 ~1gb,
+    # 全量解压就是个现成的 zip bomb (fuzz 抓的)
+    if "gzip" in enc or "deflate" in enc:
+        wbits = 31 if "gzip" in enc else 15
         try:
-            data = zlib.decompress(body, 31)
+            data = zlib.decompressobj(wbits).decompress(body, 65536)
         except zlib.error:
-            return ""                          # 解不开就算了, 已标注
-    elif "deflate" in enc:
-        try:
-            data = zlib.decompress(body)
-        except zlib.error:
+            if wbits == 31:
+                return ""                      # 解不开就算了, 已标注
             try:
-                data = zlib.decompress(body, -15)
+                data = zlib.decompressobj(-15).decompress(body, 65536)
             except zlib.error:
                 return ""
     return _printable(data, 200)
@@ -1122,7 +1133,10 @@ class _Hpack:
                 self.size += len(name) + len(value) + 32
                 self._evict()
             elif byte & 0xE0 == 0x20:          # dynamic table size 更新
+                # 对端说多大就多大是协议, 但我们只是分析: 给个上限,
+                # 不然畸形流能塞几十万条 dynamic entry 拖死 insert(0)
                 self.max_size, pos = self._integer(block, pos, 5)
+                self.max_size = min(self.max_size, 262144)
                 self._evict()
             elif byte & 0xF0 in (0x00, 0x10):  # literal without/never
                 index, pos = self._integer(block, pos, 4)
@@ -1135,6 +1149,8 @@ class _Hpack:
                 raise PcapDeepError(f"hpack bad byte 0x{byte:02x}")
             if len(headers) > 256:
                 raise PcapDeepError("hpack too many headers")
+        if sum(len(n) + len(v) for n, v in headers) > 262144:
+            raise PcapDeepError("hpack header list too big")
         return headers
 
 
@@ -1203,9 +1219,16 @@ def _analyze_http2(flow, warnings):
             entry["frame_counts"][name] = \
                 entry["frame_counts"].get(name, 0) + 1
             saw = True
-            st = streams.setdefault(sid, {
-                "id": sid, "pseudo_headers": {}, "headers": {},
-                "data_bytes": {"a": 0, "b": 0}, "rst": None})
+            if sid not in streams and len(streams) >= 1000:
+                # 畸形流能刷几万个 stream id, 明细留前 1000 个,
+                # frame_counts 照数
+                entry["streams_truncated"] = True
+                st = {"id": sid, "pseudo_headers": {}, "headers": {},
+                      "data_bytes": {"a": 0, "b": 0}, "rst": None}
+            else:
+                st = streams.setdefault(sid, {
+                    "id": sid, "pseudo_headers": {}, "headers": {},
+                    "data_bytes": {"a": 0, "b": 0}, "rst": None})
             if ftype == 4:                     # SETTINGS
                 if not flags & 0x01:
                     decoded = {}
@@ -1254,6 +1277,14 @@ def _analyze_http2(flow, warnings):
 
 def _h2_apply_headers(entry, streams, decoder, sid, fragment, side,
                       warnings, flow):
+    if sid not in streams and len(streams) >= 1000:
+        entry["streams_truncated"] = True
+        # 头还是要解, dynamic table 是跨 block 的状态, 跳过就全错位
+        try:
+            decoder.decode(fragment)
+        except PcapDeepError:
+            pass
+        return
     st = streams.setdefault(sid, {"id": sid, "pseudo_headers": {},
                                   "headers": {},
                                   "data_bytes": {"a": 0, "b": 0},
@@ -1261,7 +1292,8 @@ def _h2_apply_headers(entry, streams, decoder, sid, fragment, side,
     try:
         pairs = decoder.decode(fragment)
     except PcapDeepError as exc:
-        warnings.append(f"flow {flow.fid}: hpack decode: {exc}")
+        if len(warnings) < 200:
+            warnings.append(f"flow {flow.fid}: hpack decode: {exc}")
         st.setdefault("headers_error", str(exc))
         return
     for name, value in pairs:
@@ -1465,6 +1497,7 @@ def _analyze_dns(flows, dns_events):
         slot = domains.setdefault(domain, {
             "domain": domain, "queries": 0, "responses": 0,
             "_subdomains": set(), "_label_lens": [], "_sub_text": [],
+            "_sub_text_len": 0,
             "_types": Counter(), "response_bytes": 0, "_times": []})
         if not msg["is_response"]:
             queries.append({"ts": ts, "flow": flow.fid, "txid": msg["txid"],
@@ -1480,10 +1513,16 @@ def _analyze_dns(flows, dns_events):
             if domain and sub.endswith(domain):
                 sub = sub[:-(len(domain) + 1)] if sub != domain else ""
             if sub:
-                slot["_subdomains"].add(sub)
+                # 上限防畸形抓包把内存塞满; 超了计数是下限.
+                # 熵只看前 100k 字符, 存再多也没用
+                if len(slot["_subdomains"]) < 10000:
+                    slot["_subdomains"].add(sub)
                 labels = sub.split(".")
                 slot["_label_lens"].append(max(len(x) for x in labels))
-                slot["_sub_text"].append(sub.replace(".", ""))
+                if slot["_sub_text_len"] < 100000:
+                    flat = sub.replace(".", "")
+                    slot["_sub_text"].append(flat)
+                    slot["_sub_text_len"] += len(flat)
         else:
             key = (msg["txid"], q["name"].lower(), server)
             sent = pending.pop(key, None)
@@ -1506,6 +1545,7 @@ def _analyze_dns(flows, dns_events):
             if mean > 0:
                 var = sum((x - mean) ** 2 for x in intervals) / len(intervals)
                 cv = math.sqrt(var) / mean
+        slot.pop("_sub_text_len")
         types = slot.pop("_types")
         q = slot["queries"]
         slot.update({
