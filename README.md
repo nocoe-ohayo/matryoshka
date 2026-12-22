@@ -96,12 +96,12 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-24 tools: analyze_apk, tainted_paths, list_classes,
+25 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
-analyze_pcap_deep, native_xrefs, unpack_tree.
+analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -121,7 +121,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 157 tests,
+tests: `python3 -m unittest discover -s tests` — 162 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -146,6 +146,7 @@ matryoshka disasm libfoo.so --symbol JNI_OnLoad --count 200 --cfg
 matryoshka js bundle.js            # urls, endpoints, secrets (redacted), frameworks
 matryoshka funcs libfoo.so         # native functions: callers, callees, string xrefs
 matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
+matryoshka wasm module.wasm        # imports/exports, names, producers, data urls
 ```
 
 aab works as a target for the normal path analysis too
@@ -188,7 +189,11 @@ functions, 996 call sites, 181 string xrefs, 0.24s. indirect
 calls are counted, not guessed. unpack opens the doll all the
 way: zip/tar/gzip/cpio/ar nested inside each other, plus
 embedded signatures carved out, with hard size/depth limits so
-a zip bomb stays a report instead of a disk full.
+a zip bomb stays a report instead of a disk full. wasm too:
+what it imports from the host (env/wasi), what it exports,
+whether names/producers shipped, urls in data segments.
+counts from the file are bounded before anyone believes them,
+a lying section size gets a partial parse plus the error.
 
 ## vs rea, since people ask
 

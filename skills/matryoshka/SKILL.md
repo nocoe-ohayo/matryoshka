@@ -1,6 +1,6 @@
 ---
 name: matryoshka
-description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, and JS bundles (endpoints/secrets/frameworks). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle to audit or look inside and no heavy toolchain is installed. CLI + 24-tool MCP server.
+description: Reverse-engineering triage, zero deps. Trace Android APK/AAB entry points to dangerous APIs with dataflow and browse dex (classes/methods/strings/xrefs/pseudocode) without jadx/java/node; parse ELF/Mach-O/PE native binaries, IPA, resources.arsc, pcap/pcapng captures, and JS bundles (endpoints/secrets/frameworks). Use when given an APK/dex/AAB/IPA/.so/.exe/dylib/pcap/JS bundle to audit or look inside and no heavy toolchain is installed. CLI + 25-tool MCP server.
 ---
 
 # matryoshka
@@ -139,6 +139,7 @@ matryoshka disasm app.apk --lib libfoo --symbol JNI_OnLoad --cfg   # basic block
 matryoshka js bundle.js           # urls/endpoints/secrets(redacted)/frameworks
 matryoshka funcs lib.so           # native functions, callers/callees, string xrefs
 matryoshka unpack firmware.bin    # recursive unpack + embedded carving, hard limits
+matryoshka wasm module.wasm        # host imports/exports, names, producers, data urls
 ```
 
 all take --json. aab is a normal analysis target too.
@@ -149,4 +150,4 @@ say those limits out loud, same as reflection blind spots.
 mcp has matching tools: target_info, manifest_info, resources,
 list_native_libs, analyze_native, native_strings, endpoints,
 analyze_binary, analyze_ipa, analyze_pcap, analyze_js,
-disassemble, analyze_pcap_deep, native_xrefs, unpack_tree (24 total).
+disassemble, analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info (25 total).

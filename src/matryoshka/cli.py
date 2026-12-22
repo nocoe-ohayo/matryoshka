@@ -847,7 +847,7 @@ def _browse_main(cmd, argv):
 
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
-                    "ipa", "pcap", "js", "disasm", "funcs", "unpack")
+                    "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm")
 
 
 def _render_disasm(data):
@@ -1015,6 +1015,32 @@ def _render_unpack(node, limit=200):
     return "\n".join(lines)
 
 
+def _render_wasm(data, limit=100):
+    c = data.get("counts") or {}
+    lines = [f"{_clean(data.get('name'))}  wasm v{data.get('version')} "
+             f"{data.get('size')}b  {c.get('functions')} funcs, "
+             f"{c.get('imports')} imports, {c.get('exports')} exports, "
+             f"{'stripped' if data.get('stripped') else 'names shipped'}"]
+    if data.get("module_name"):
+        lines.append(f"module: {_clean(data['module_name'])}")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    if data.get("error"):
+        lines.append(f"error: {_clean(data['error'])} (partial parse)")
+    for i in (data.get("imports") or [])[:limit]:
+        lines.append(f"import {_clean(i['module'])}."
+                     f"{_clean(i['name'])} ({i['kind']})")
+    for e in (data.get("exports") or [])[:limit]:
+        lines.append(f"export {_clean(e['name'])} "
+                     f"({e['kind']} {e['index']})")
+    for u in (data.get("urls") or [])[:limit]:
+        lines.append(f"url {_clean(u)}")
+    for f in data.get("findings") or []:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: {_clean(f.get('detail'))}")
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1107,6 +1133,13 @@ def _format_main(cmd, argv):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)
                 return 1
+        elif cmd == "wasm":
+            from .wasm import analyze_wasm
+            data = analyze_wasm(args.target)
+            if data.get("error") and not data.get("sections"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1131,6 +1164,8 @@ def _format_main(cmd, argv):
             print(_render_funcs(data, args.limit))
         elif cmd == "unpack":
             print(_render_unpack(data, args.limit))
+        elif cmd == "wasm":
+            print(_render_wasm(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1171,7 +1206,8 @@ def main(argv=None):
                          (".pcapng", "pcap"), (".js", "js"),
                          (".mjs", "js"), (".so", "binary"),
                          (".dylib", "binary"), (".exe", "binary"),
-                         (".dll", "binary"), (".arsc", "resources")):
+                         (".dll", "binary"), (".arsc", "resources"),
+                         (".wasm", "wasm")):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
@@ -1180,7 +1216,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack target; matryoshka mcp runs "
+               "disasm|funcs|unpack|wasm target; matryoshka mcp runs "
                "the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
     fmt = ap.add_mutually_exclusive_group()

@@ -288,6 +288,15 @@ TOOLS = [
         "findings (traversal names, symlinks, high entropy).",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "wasm_info",
+        "WebAssembly module triage: sections, host imports "
+        "(env/wasi), exports, memories, name/producers/"
+        "target_features custom sections, data-segment strings "
+        "and urls, secret-shaped string count (values never "
+        "returned). Counts and lengths are bounded, malformed "
+        "modules return a partial parse plus the error.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -304,7 +313,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "native_strings", "analyze_binary",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
                  "disassemble", "analyze_pcap_deep",
-                 "native_xrefs", "unpack_tree")
+                 "native_xrefs", "unpack_tree", "wasm_info")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -761,6 +770,13 @@ def _format_tool(name, path, args):
     if name == "unpack_tree":
         from .unpack import unpack_tree
         return unpack_tree(path)
+    if name == "wasm_info":
+        from .wasm import analyze_wasm
+        r = analyze_wasm(path)
+        lim = _limit(args)
+        return dict(r, strings=(r.get("strings") or [])[:lim],
+                    imports=(r.get("imports") or [])[:lim],
+                    exports=(r.get("exports") or [])[:lim])
     return _fmt_call(name, "analyze_js", path)
 
 
