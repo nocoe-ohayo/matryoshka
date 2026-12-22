@@ -96,12 +96,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-25 tools: analyze_apk, tainted_paths, list_classes,
+26 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble,
-analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info.
+analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
+analyze_asar.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -121,7 +122,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 162 tests,
+tests: `python3 -m unittest discover -s tests` — 174 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -147,6 +148,7 @@ matryoshka js bundle.js            # urls, endpoints, secrets (redacted), framew
 matryoshka funcs libfoo.so         # native functions: callers, callees, string xrefs
 matryoshka unpack firmware.bin     # recursive unpack + embedded file carving
 matryoshka wasm module.wasm        # imports/exports, names, producers, data urls
+matryoshka asar app.asar           # electron: integrity, webpreferences, ipc
 ```
 
 aab works as a target for the normal path analysis too
@@ -195,6 +197,21 @@ whether names/producers shipped, urls in data segments.
 counts from the file are bounded before anyone believes them,
 a lying section size gets a partial parse plus the error.
 
+asar too, electron apps: pickle header, file tree, package.json
+main entry, and the integrity hashes actually checked, whole
+file and per block, so a patched main.js shows up as a mismatch
+instead of a shrug. then the js inside gets the electron
+checklist: webPreferences literals (nodeIntegration on,
+contextIsolation off, sandbox off, webSecurity off), ipc
+channels both ways, contextBridge keys, shell.openExternal on a
+variable, certificate-error handlers that always say yes,
+remote module, csp and webview tags in the html, secrets
+redacted. comments and strings are masked before scanning, so
+a commented-out nodeIntegration doesn't count. values built
+from variables come back as non-literal, check by hand. a
+missing setting is not flagged, defaults flipped across
+electron versions and the archive doesn't say which one runs it.
+
 ## vs rea, since people ask
 
 rea is the big one. it drives real decompilers (hopper / ghidra /
@@ -206,7 +223,8 @@ matryoshka is the other end. zero deps, pure python, my own
 parsers and decoders, runs anywhere python runs, nothing to set
 up behind it. it does not decompile. what it does is the first
 pass: entry -> dangerous api paths with the data actually
-followed, native disassembly, pcap deep-dive, in seconds, so you
+followed, native disassembly, pcap deep-dive, asar/electron
+first pass, in seconds, so you
 know what's worth opening in a real decompiler. different job,
 not a smaller rea.
 
@@ -217,7 +235,9 @@ unknown encodings come out as .inst/db instead of a guess. pcap deep is
 not wireshark: no decryption, tcp reassembly is best-effort on
 what got captured, dns tunnel scores are heuristics, not proof.
 taint paths over-approximate, docs/benchmark.md has the
-precision/recall numbers. malformed files are supposed to become
+precision/recall numbers. asar js scanning is masked regex, not
+an ast, and an integrity match only proves header and bytes
+agree with each other, not that either came from the vendor. malformed files are supposed to become
 warnings or a clean error, never a traceback or a hang: the
 decoders and pcap parsers get fuzzed against mutated real
 samples, and what that found lives in tests as regressions.

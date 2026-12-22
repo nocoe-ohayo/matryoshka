@@ -1088,6 +1088,21 @@ def _file_info(p):
             info["kind"] = info["pcap"]["kind"]
         except Exception as e:
             info["warnings"].append(str(e))
+    elif suffix == ".asar":
+        info["kind"] = "asar"
+        try:
+            from .asar import analyze_asar
+            parsed = analyze_asar(p)
+            # the file list can be thousands of rows; info is
+            # the summary, `matryoshka asar` has the rest
+            parsed.pop("files", None)
+            info["asar"] = parsed
+            info["entries_count"] = \
+                (parsed.get("counts") or {}).get("files", 0)
+            if parsed.get("error"):
+                info["warnings"].append(parsed["error"])
+        except Exception as e:
+            info["warnings"].append(str(e))
     elif suffix in (".js", ".mjs", ".cjs"):
         info["kind"] = "js"
         try:

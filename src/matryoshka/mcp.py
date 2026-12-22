@@ -297,6 +297,23 @@ TOOLS = [
         "modules return a partial parse plus the error.",
         {"path": _PATH, "limit": _LIMIT}),
     _tool(
+        "analyze_asar",
+        "Electron .asar archive: header tree, package.json main "
+        "entry, integrity sha256 verification (whole file and "
+        "per-block) against the header, unpacked/native files, "
+        "overlapping or truncated entries, and an Electron "
+        "security scan of the js/html inside: webPreferences "
+        "literals (nodeIntegration, contextIsolation, sandbox, "
+        "webSecurity...), ipcMain/ipcRenderer channels, "
+        "contextBridge keys, shell.openExternal, certificate-"
+        "error bypass, remote module, CSP/webview in html, "
+        "redacted secrets. Comments and strings are masked "
+        "before scanning; values built from variables are "
+        "reported as non-literal, not resolved, and a missing "
+        "setting is not flagged because defaults changed "
+        "across Electron versions.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "analyze_js",
         "Analyze a JS file/bundle: urls and endpoints it "
         "calls, key-shaped secrets (redacted), and bundle "
@@ -313,7 +330,8 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "native_strings", "analyze_binary",
                  "analyze_ipa", "analyze_pcap", "analyze_js",
                  "disassemble", "analyze_pcap_deep",
-                 "native_xrefs", "unpack_tree", "wasm_info")
+                 "native_xrefs", "unpack_tree", "wasm_info",
+                 "analyze_asar")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -777,6 +795,12 @@ def _format_tool(name, path, args):
         return dict(r, strings=(r.get("strings") or [])[:lim],
                     imports=(r.get("imports") or [])[:lim],
                     exports=(r.get("exports") or [])[:lim])
+    if name == "analyze_asar":
+        from .asar import analyze_asar
+        r = analyze_asar(path)
+        lim = _limit(args)
+        return dict(r, files=(r.get("files") or [])[:lim],
+                    findings=(r.get("findings") or [])[:lim])
     return _fmt_call(name, "analyze_js", path)
 
 

@@ -847,7 +847,8 @@ def _browse_main(cmd, argv):
 
 
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
-                    "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm")
+                    "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
+                    "asar")
 
 
 def _render_disasm(data):
@@ -1041,6 +1042,64 @@ def _render_wasm(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_asar(data, limit=100):
+    c = data.get("counts") or {}
+    pkg = data.get("package") or {}
+    lines = [f"{_clean(data.get('name'))}  asar {data.get('size')}b  "
+             f"{c.get('files')} files, {c.get('dirs')} dirs, "
+             f"{c.get('unpacked')} unpacked, "
+             f"{c.get('native_modules')} native"]
+    if pkg:
+        lines.append(
+            f"package: {_clean(pkg.get('name'))} "
+            f"{_clean(pkg.get('version'))}  main="
+            f"{_clean(pkg.get('main'))}"
+            + ("" if pkg.get("main_exists") else " (missing!)")
+            + f"  deps={pkg.get('dependency_count')}")
+    integ = data.get("integrity") or {}
+    if integ:
+        lines.append(
+            f"integrity: {integ.get('ok')}/{integ.get('checked')} "
+            f"sha256 ok, {integ.get('mismatch_total')} mismatch, "
+            f"{integ.get('no_integrity')} without hashes")
+    el = data.get("electron") or {}
+    if el:
+        lines.append(
+            f"scanned {el.get('scanned_files')} js/html "
+            f"({el.get('scanned_bytes')}b, "
+            f"{el.get('skipped_files')} skipped), "
+            f"{el.get('browser_windows')} BrowserWindow(s)")
+        for wp in (el.get("web_preferences") or [])[:limit]:
+            settings = ", ".join(
+                f"{k}={_clean(v)}"
+                for k, v in (wp.get("settings") or {}).items())
+            lines.append(f"webPreferences {_clean(wp.get('file'))}"
+                         f":{wp.get('line')}  {settings}")
+        for verb, channels in (el.get("ipc") or {}).items():
+            lines.append(f"ipc {_clean(verb)}: "
+                         + ", ".join(_clean(ch)
+                                     for ch in channels[:20]))
+        for b in (el.get("context_bridge") or [])[:limit]:
+            lines.append(f"contextBridge {_clean(b.get('key'))} "
+                         f"({_clean(b.get('file'))}:{b.get('line')})")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for f in (data.get("findings") or [])[:limit]:
+        where = ""
+        if f.get("file"):
+            where = f"  {_clean(f['file'])}"
+            if f.get("line"):
+                where += f":{f['line']}"
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}{where}")
+    lines.append("regex scan over masked js, not an ast: values "
+                 "built from variables are reported, not resolved; "
+                 "a missing setting is not flagged, defaults "
+                 "changed across electron versions")
+    return "\n".join(lines)
+
+
 def _format_main(cmd, argv):
     ap = argparse.ArgumentParser(prog=f"matryoshka {cmd}")
     ap.add_argument("target")
@@ -1140,6 +1199,13 @@ def _format_main(cmd, argv):
                 print(f"matryoshka: {_clean(data['error'])}",
                       file=sys.stderr)
                 return 1
+        elif cmd == "asar":
+            from .asar import analyze_asar
+            data = analyze_asar(args.target)
+            if data.get("error"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1166,6 +1232,8 @@ def _format_main(cmd, argv):
             print(_render_unpack(data, args.limit))
         elif cmd == "wasm":
             print(_render_wasm(data, args.limit))
+        elif cmd == "asar":
+            print(_render_asar(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1207,7 +1275,7 @@ def main(argv=None):
                          (".mjs", "js"), (".so", "binary"),
                          (".dylib", "binary"), (".exe", "binary"),
                          (".dll", "binary"), (".arsc", "resources"),
-                         (".wasm", "wasm")):
+                         (".wasm", "wasm"), (".asar", "asar")):
             if low.endswith(ext):
                 return _format_main(cmd, argv)
     ap = argparse.ArgumentParser(
@@ -1216,7 +1284,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|funcs|unpack|wasm target; matryoshka mcp runs "
+               "disasm|funcs|unpack|wasm|asar target; matryoshka mcp runs "
                "the mcp server")
     ap.add_argument("target", help="apk, dex, or a directory of dex")
     fmt = ap.add_mutually_exclusive_group()

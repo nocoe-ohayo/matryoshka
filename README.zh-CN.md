@@ -91,12 +91,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-25 个工具：analyze_apk、tainted_paths、list_classes、
+26 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、
-analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info。解析好的 apk 在调用之间缓存，后续很快。
+analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
+analyze_asar。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -110,7 +111,7 @@ analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info。解析好的 apk �
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 162 个，
+测试：`python3 -m unittest discover -s tests` —— 174 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -136,6 +137,7 @@ matryoshka js bundle.js            # url、endpoint、密钥（打码）、框�
 matryoshka funcs libfoo.so         # native 函数：谁调用谁、碰了哪些字符串
 matryoshka unpack firmware.bin     # 递归解包 + 嵌入文件雕刻
 matryoshka wasm module.wasm        # imports/exports、名字、producers、data 里的 url
+matryoshka asar app.asar           # electron：integrity、webPreferences、ipc
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -163,6 +165,18 @@ http/2 帧（huffman 包括）、dns 应答和逐域名隧道分、
 明文凭据/旧 tls/过期证书/端口扫描的 findings。加密载荷
 还是加密的，这当然。js 还是 bundle 分诊，不是反混淆器。
 
+asar 也吃，electron 应用：pickle 头、文件树、package.json
+主入口，integrity 哈希真校验，整文件加分块，被改过的
+main.js 会报 mismatch 而不是装没事。然后里面的 js 过一遍
+electron 清单：webPreferences 字面量（nodeIntegration 开、
+contextIsolation 关、sandbox 关、webSecurity 关）、双向 ipc
+通道、contextBridge 的 key、变量参数的 shell.openExternal、
+永远点头的 certificate-error 处理、remote 模块、html 里的
+csp 和 webview 标签、密钥打码。扫之前注释和字符串先遮罩，
+注释掉的 nodeIntegration 不算。变量拼出来的值报
+non-literal，自己去看。没写的设置不报，默认值在 electron
+各版本翻过面，包里也没写它跑在哪个版本上。
+
 ## 和 rea 比，因为老有人问
 
 rea 是大的那个。它给你的 agent 驱动真反编译器（hopper /
@@ -173,7 +187,8 @@ ghidra / ida），覆盖 native / electron / .net / android /
 matryoshka 是另一头。零依赖，纯 python，我自己的解析器和
 解码器，有 python 的地方就能跑，后面不用搭任何东西。
 它不反编译。它做的是第一遍：入口 -> 危险 api 路径且数据
-真追了、native 反汇编、pcap 深挖，几秒钟，让你知道什么
+真追了、native 反汇编、pcap 深挖、asar/electron 第一遍，
+几秒钟，让你知道什么
 值得在真反编译器里打开。活儿不一样，不是缩小版 rea。
 
 边界，直说：反汇编器是解码器，不是反编译器。cfg 是对
@@ -181,7 +196,9 @@ matryoshka 是另一头。零依赖，纯 python，我自己的解析器和
 未知编码出 .inst/db，不猜。pcap 深度不是 wireshark：
 不解密，tcp 重组是抓到多少算多少的尽力而为，dns 隧道分
 是启发式，不是证据。污点路径会过近似，docs/benchmark.md
-里有 precision/recall 数字。畸形文件应该变成警告或干净的
+里有 precision/recall 数字。asar 的 js 扫描是遮罩后的正则，
+不是 ast；integrity 对得上只证明头和字节彼此一致，
+不证明它们来自厂商。畸形文件应该变成警告或干净的
 报错，永远不该是 traceback 或卡死：解码器和 pcap 解析器
 拿变异过的真样本 fuzz 过，找到的东西都在 tests 里当回归。
 

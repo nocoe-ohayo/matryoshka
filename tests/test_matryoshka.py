@@ -484,7 +484,7 @@ class BrowseTest(unittest.TestCase):
             reply = handle({"jsonrpc": "2.0", "id": 1,
                             "method": "tools/list"})
             names = [t["name"] for t in reply["result"]["tools"]]
-            self.assertEqual(len(names), 25)
+            self.assertEqual(len(names), 26)
             self.assertIn("native_xrefs", names)
             self.assertIn("unpack_tree", names)
             from test_disasm import make_elf
