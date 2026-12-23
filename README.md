@@ -310,7 +310,7 @@ classes, so capped) that is 27 entries, 122 reachable
 dangerous calls, 3 tainted, about 40s. a normal app jar is
 a second or two.
 
-dotnet too, since rea lists it and people hand me .exe files
+dotnet too, since people hand me .exe files
 that turn out managed: pe cli header and ecma-335 metadata
 parsed myself (all 45 tables, #strings/#us/#blob heaps, coded
 indexes), assembly identity and refs, types/methods, pinvoke
@@ -413,21 +413,7 @@ rootfs diff_ids, a mismatch is a finding. layer file
 contents are not read, a clean listing is not a clean
 image, and signatures are not checked.
 
-## vs rea, since people ask
-
-rea is the big one. it drives real decompilers (hopper / ghidra /
-ida) for your agent, covers native / electron / .net / android /
-firmware, runs on mac and linux with node. if you want readable
-pseudocode and a full investigation, use that. it's good at it.
-
-matryoshka is the other end. zero deps, pure python, my own
-parsers and decoders, runs anywhere python runs, nothing to set
-up behind it. it does not decompile. what it does is the first
-pass: entry -> dangerous api paths with the data actually
-followed, native disassembly, pcap deep-dive, asar/electron, dotnet,
-boot-image and sqlite first pass, in seconds, so you
-know what's worth opening in a real decompiler. different job,
-not a smaller rea.
+## boundaries
 
 boundaries, plainly: decompile/lift are structured
 pseudocode, not jadx/ghidra output. no variable or type
