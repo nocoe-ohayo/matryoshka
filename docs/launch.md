@@ -34,7 +34,7 @@ same parser idea for the other layers: native disasm +
 pseudo-c lift (arm64/x86-64, coverage counted), pcap deep
 dive, asar/electron, jar, dotnet, boot images, sqlite, go
 binaries, pyc, oci images, version diff. mcp server too,
-36 tools, so an agent can do the walking without dumping
+37 tools, so an agent can do the walking without dumping
 the whole apk into context.
 
 blind spots are printed, not hidden: reflection paths are

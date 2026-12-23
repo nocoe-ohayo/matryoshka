@@ -103,13 +103,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-36 tools: analyze_apk, tainted_paths, list_classes,
+37 tools: analyze_apk, tainted_paths, list_classes,
 list_methods, search_strings, search, class_info, show_method,
 decompile_method, xrefs, target_info, manifest_info, resources, list_native_libs,
 analyze_native, native_strings, endpoints, analyze_binary,
 analyze_ipa, analyze_pcap, analyze_js, disassemble, lift_native,
 analyze_pcap_deep, native_xrefs, unpack_tree, wasm_info,
-analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, diff_targets.
+analyze_asar, analyze_jar, analyze_dotnet, analyze_boot, analyze_sqlite, analyze_go, analyze_pyc, analyze_oci, analyze_signing, diff_targets.
 parsed apk is cached
 between calls, follow-ups are fast.
 
@@ -129,7 +129,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 304 tests,
+tests: `python3 -m unittest discover -s tests` — 319 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -165,6 +165,7 @@ matryoshka sqlite app.db           # sqlite: schema, rows, wal overlay, sensitiv
 matryoshka go ./app                # go binary: pclntab funcs, buildinfo deps/settings
 matryoshka pyc app.pyc             # python bytecode: code tree, names, consts (also .pyz)
 matryoshka oci image.tar           # docker save / oci layout: config, layers, digests checked
+matryoshka signing app.apk         # who signed it: v1/v2/v3, certs, fingerprints
 ```
 
 aab works as a target for the normal path analysis too
@@ -212,6 +213,29 @@ the fixed file/product versions, and the certificate table
 types and whether an authenticode pkcs7 blob is in there.
 reported, not verified, same as mach-o. icons and dialogs are
 listed, not decoded.
+
+and the apk itself finally gets asked who signed it. the
+signing block sits between the zip entries and the central
+directory, nothing points at it, you walk backwards from the
+end record (zip64 too): v2/v3/v3.1 signers, digests and
+signature algorithms, min/max sdk, stripping-protection and
+proof-of-rotation attributes with the lineage certs, the
+other blocks named instead of skipped (source stamp, play
+frosting, dependency-info, walle channel with its json).
+v1 is the old jar signing in META-INF: manifest and .SF
+headers, the X-Android-APK-Signed claim, the pkcs7 blob
+opened for its certificates. certs are x.509 der parsed by
+hand, subject/issuer, serial, validity, sha1/sha256
+fingerprints, key type and size and curve, one list deduped
+across schemes so v1+v2+v3 with the same key reads as one
+signer. findings for the stuff that changes the story:
+unsigned, v1-only, android debug key, expired cert, sha1
+cert hash, 1024-bit rsa, an .SF claiming v2 that is not in
+the block, v1 and v2 disagreeing about who signed.
+`info` carries the short version. parsed only, same as
+mach-o and pe: digests are not recomputed, a readable cert
+is the claimed signer, not a checked one. that check is
+apksigner verify, this tells you what the claim is.
 
 `--cfg` splits the window you asked for into basic blocks:
 leaders are branch/call targets and whatever sits right after

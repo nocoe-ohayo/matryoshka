@@ -492,6 +492,29 @@ TOOLS = [
         "structure hints. For the web half of a hybrid app.",
         {"path": _PATH}),
     _tool(
+        "analyze_signing",
+        "APK/AAB signing triage: who signed this. APK Signing "
+        "Block located from the zip central directory (zip64 "
+        "too), v2/v3/v3.1 signers parsed (digests, signature "
+        "algorithms, min/max sdk, stripping-protection and "
+        "proof-of-rotation lineage attributes), v1 JAR signing "
+        "from META-INF (manifest/.SF headers, X-Android-APK-"
+        "Signed claim, PKCS#7 opened for its certificates), "
+        "other signing-block ids named (source stamp, Play "
+        "frosting, dependency-info, walle channel). X.509 "
+        "certificates parsed by hand: subject/issuer, serial, "
+        "validity, SHA-1/SHA-256 fingerprints, key type/size/"
+        "curve, deduped across schemes. Findings: unsigned, "
+        "v1-only, debug certificate, expired/not-yet-valid, "
+        "weak cert hash, small RSA key, stripped scheme (.SF "
+        "claims v2/v3 that is not there), v1/v2 signer "
+        "mismatch, duplicate/unknown block ids, key rotation. "
+        "Parsed only: digests are NOT recomputed and "
+        "signatures NOT verified, a readable cert is the "
+        "claimed signer, not a checked one. v4 .idsig sibling "
+        "reported by presence only.",
+        {"path": _PATH, "limit": _LIMIT}),
+    _tool(
         "diff_targets",
         "Compare two versions of an apk/aab/dex (old_path vs "
         "new_path): new/removed permissions, exported "
@@ -527,7 +550,7 @@ _FORMAT_TOOLS = ("target_info", "manifest_info", "resources",
                  "native_xrefs", "unpack_tree", "wasm_info",
                  "analyze_asar", "analyze_jar", "analyze_dotnet",
                  "analyze_boot", "analyze_sqlite", "analyze_go",
-                 "analyze_pyc", "analyze_oci")
+                 "analyze_pyc", "analyze_oci", "analyze_signing")
 
 
 # agents call list -> show -> xrefs back to back on the same apk,
@@ -1023,6 +1046,9 @@ def _format_tool(name, path, args):
     if name == "analyze_oci":
         from .oci import analyze_oci
         return analyze_oci(path, limit=_limit(args))
+    if name == "analyze_signing":
+        from .apksig import analyze_signing
+        return analyze_signing(path, limit=_limit(args))
     if name == "analyze_asar":
         from .asar import analyze_asar
         r = analyze_asar(path)

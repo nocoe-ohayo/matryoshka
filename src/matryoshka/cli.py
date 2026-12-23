@@ -876,7 +876,7 @@ def _browse_main(cmd, argv):
 _FORMAT_COMMANDS = ("info", "native", "resources", "binary",
                     "ipa", "pcap", "js", "disasm", "funcs", "unpack", "wasm",
                     "asar", "jar", "dotnet", "boot", "sqlite", "go", "pyc",
-                    "oci", "lift")
+                    "oci", "lift", "signing")
 
 
 def _render_diff(data, limit=100):
@@ -1680,6 +1680,75 @@ def _render_oci(data, limit=100):
     return "\n".join(lines)
 
 
+def _render_signing(data, limit=100):
+    schemes = ", ".join(data.get("schemes") or []) or "none"
+    lines = [f"{_clean(data.get('name'))}  signing: {schemes}"]
+    if data.get("error"):
+        lines.append(f"error: {_clean(data['error'])}")
+    block = data.get("signing_block") or {}
+    if block.get("present"):
+        pairs = ", ".join(
+            f"{_clean(p['name'])} {p['size']}b"
+            for p in (block.get("pairs") or [])[:limit])
+        lines.append(f"signing block @{block.get('offset')} "
+                     f"{block.get('size')}b: {pairs}")
+    v1 = data.get("v1") or {}
+    for sf in (v1.get("signature_files") or [])[:limit]:
+        claimed = sf.get("x_android_apk_signed")
+        lines.append(f"v1 {_clean(sf['name'])} {sf['size']}b"
+                     + (f" X-Android-APK-Signed: "
+                        f"{_clean(claimed)}" if claimed else ""))
+    for signer in (data.get("signers") or [])[:limit]:
+        bits = [signer["scheme"]]
+        if signer.get("min_sdk") is not None:
+            bits.append(f"sdk {signer['min_sdk']}-"
+                        f"{signer['max_sdk']}")
+        for d in signer.get("digests") or []:
+            bits.append(f"digest {_clean(d['algorithm'])} "
+                        f"{_clean(d['digest'][:16])}...")
+        for s in signer.get("signatures") or []:
+            bits.append(f"sig {_clean(s['algorithm'])} "
+                        f"{s['size']}b")
+        lines.append("signer " + ", ".join(bits))
+    for cert in (data.get("certificates") or [])[:limit]:
+        if cert.get("error"):
+            lines.append(f"cert unparsed: "
+                         f"{_clean(cert['error'])} "
+                         f"sha256={_clean(cert.get('sha256'))}")
+            continue
+        key = cert.get("public_key") or {}
+        key_bits = _clean(key.get("algorithm"))
+        if key.get("rsa_bits"):
+            key_bits += f" {key['rsa_bits']}"
+        if key.get("curve"):
+            key_bits += f" {_clean(key['curve'])}"
+        lines.append(
+            f"cert [{', '.join(cert.get('schemes') or [])}] "
+            f"{_clean(cert.get('subject'))}")
+        lines.append(
+            f"  sha256 {_clean(cert.get('sha256'))}")
+        lines.append(
+            f"  sha1 {_clean(cert.get('sha1'))}  "
+            f"serial {_clean(cert.get('serial'))}  {key_bits}  "
+            f"{_clean(cert.get('not_before'))} .. "
+            f"{_clean(cert.get('not_after'))}"
+            + ("  DEBUG" if cert.get("debug") else "")
+            + ("  EXPIRED" if cert.get("expired") else ""))
+    idsig = data.get("v4_idsig") or {}
+    if idsig.get("present"):
+        lines.append(f"v4 idsig beside it: "
+                     f"{_clean(idsig.get('name'))} "
+                     f"{idsig.get('size')}b (not parsed)")
+    for w in data.get("warnings") or []:
+        lines.append(f"warning: {_clean(w)}")
+    for f in (data.get("findings") or [])[:limit]:
+        lines.append(f"[{_clean(f.get('severity'))}] "
+                     f"{_clean(f.get('kind'))}: "
+                     f"{_clean(f.get('detail'))}")
+    lines.append(_clean(data.get("note") or ""))
+    return "\n".join(lines)
+
+
 def _render_lift(data):
     if not isinstance(data, dict):
         return _clean(data)
@@ -1843,6 +1912,13 @@ def _format_main(cmd, argv):
         elif cmd == "oci":
             from .oci import analyze_oci
             data = analyze_oci(args.target, limit=args.limit)
+        elif cmd == "signing":
+            from .apksig import analyze_signing
+            data = analyze_signing(args.target, limit=args.limit)
+            if data.get("error"):
+                print(f"matryoshka: {_clean(data['error'])}",
+                      file=sys.stderr)
+                return 1
         elif cmd == "js":
             data = F.analyze_js(args.target)
         else:  # binary: elf / mach-o / pe by magic
@@ -1887,6 +1963,8 @@ def _format_main(cmd, argv):
             print(_render_pyc(data, args.limit))
         elif cmd == "oci":
             print(_render_oci(data, args.limit))
+        elif cmd == "signing":
+            print(_render_signing(data, args.limit))
         elif cmd == "pcap" and not args.shallow:
             print(_render_pcap_deep(data, args.limit))
         elif isinstance(data, list):
@@ -1945,7 +2023,7 @@ def main(argv=None):
         epilog="browse instead: matryoshka classes|methods|strings|"
                "search|class|show|decompile|xrefs app.apk [...]; other "
                "formats: info|native|resources|binary|ipa|pcap|js|"
-               "disasm|lift|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc|oci "
+               "disasm|lift|funcs|unpack|wasm|asar|jar|dotnet|boot|sqlite|go|pyc|oci|signing "
                "target; "
                "matryoshka diff "
                "old.apk new.apk compares versions; matryoshka mcp runs "

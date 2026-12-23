@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "matryoshka-re"
-version = "0.23.1"
+version = "0.24.0"
 description = "reverse engineering first pass: apk/ipa/native/pcap/js/asar/jar/dotnet/boot/sqlite/go/pyc/oci, entry to dangerous api paths, version diff. zero deps"
 readme = "README.md"
 requires-python = ">=3.10"

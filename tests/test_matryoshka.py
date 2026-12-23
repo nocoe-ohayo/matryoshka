@@ -484,7 +484,7 @@ class BrowseTest(unittest.TestCase):
             reply = handle({"jsonrpc": "2.0", "id": 1,
                             "method": "tools/list"})
             names = [t["name"] for t in reply["result"]["tools"]]
-            self.assertEqual(len(names), 36)
+            self.assertEqual(len(names), 37)
             self.assertIn("diff_targets", names)
             self.assertIn("native_xrefs", names)
             self.assertIn("unpack_tree", names)

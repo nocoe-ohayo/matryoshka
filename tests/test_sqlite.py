@@ -114,7 +114,7 @@ class SqliteTest(unittest.TestCase):
             conn.close()
             self.assertEqual(main(["sqlite", p]), 0)
             self.assertEqual(main([p]), 0)      # bare .db routes
-            self.assertEqual(len(TOOLS), 36)
+            self.assertEqual(len(TOOLS), 37)
             resp = handle({"jsonrpc": "2.0", "id": 1,
                            "method": "tools/call",
                            "params": {"name": "analyze_sqlite",

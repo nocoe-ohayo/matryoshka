@@ -97,13 +97,13 @@ claude mcp add matryoshka -- matryoshka mcp
 { "mcpServers": { "matryoshka": { "command": "matryoshka", "args": ["mcp"] } } }
 ```
 
-36 个工具：analyze_apk、tainted_paths、list_classes、
+37 个工具：analyze_apk、tainted_paths、list_classes、
 list_methods、search_strings、search、class_info、show_method、
 decompile_method、xrefs、target_info、manifest_info、resources、list_native_libs、
 analyze_native、native_strings、endpoints、analyze_binary、
 analyze_ipa、analyze_pcap、analyze_js、disassemble、lift_native、
 analyze_pcap_deep、native_xrefs、unpack_tree、wasm_info、
-analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、analyze_go、analyze_pyc、analyze_oci、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
+analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、analyze_go、analyze_pyc、analyze_oci、analyze_signing、diff_targets。解析好的 apk 在调用之间缓存，后续很快。
 
 也吃一目录 dex。多 dex apk 没问题，重复类第一个 dex 赢，跟 ART 一样。
 
@@ -117,7 +117,7 @@ analyze_asar、analyze_jar、analyze_dotnet、analyze_boot、analyze_sqlite、an
 那种）当未知处理，不猜。native 代码当然不分析。
 加固过的 app 会看着很干净，那什么都不说明。
 
-测试：`python3 -m unittest discover -s tests` —— 304 个，
+测试：`python3 -m unittest discover -s tests` —— 319 个，
 fixture 是 tests/dexbuild.py 逐字节搭的 dex，
 仓库里没有来历不明的样本 apk。
 
@@ -153,6 +153,7 @@ matryoshka sqlite app.db           # sqlite：schema、行数、wal 叠加、敏
 matryoshka go ./app                # go 二进制：pclntab 函数、buildinfo 依赖/设置
 matryoshka pyc app.pyc             # python 字节码：code 树、名字、常量（.pyz 也行）
 matryoshka oci image.tar           # docker save / oci layout：config、layer、digest 真校验
+matryoshka signing app.apk         # 谁签的：v1/v2/v3、证书、指纹
 ```
 
 aab 也能当正常路径分析的目标（base/dex + module dex），
@@ -192,6 +193,25 @@ supportedOS，version info 的字符串和固定
 file/product 版本，还有证书表（那个目录值是文件偏移，
 不是 rva）的条目类型和 authenticode pkcs7 blob 在不在。
 只报告不验签，跟 mach-o 一样。图标和对话框只列不解码。
+
+apk 本身也终于被问谁签的了。signing block 夹在 zip 条目和
+central directory 中间，没什么指向它，得从尾记录往回走
+（zip64 也行）：v2/v3/v3.1 signer、digest 和签名算法、
+min/max sdk、stripping-protection 和 proof-of-rotation
+属性连 lineage 里的证书一起，其它 block 也不跳过、直接
+报名字（source stamp、play frosting、dependency-info、
+walle 渠道块连它的 json）。v1 是 META-INF 里那套老 jar
+签名：manifest 和 .SF 的头、X-Android-APK-Signed 的声明、
+pkcs7 blob 打开拿里面的证书。证书是 x.509 der 手工解析，
+subject/issuer、serial、有效期、sha1/sha256 指纹、key
+类型大小和曲线，跨 scheme 按指纹去重，v1+v2+v3 同一把
+key 就读成一个签名者。改变故事的东西出 findings：没签名、
+只有 v1、android debug key、证书过期、sha1 证书哈希、
+1024 位 rsa、.SF 声称有 v2 但 block 里没有、v1 和 v2
+对谁签的意见不一致。`info` 带简版。只解析，跟 mach-o
+和 pe 一样：digest 不重算，能读出来的证书是声称的签名者，
+不是验过的。验签是 apksigner verify 的活，这个告诉你
+声称的是什么。
 
 `--cfg` 把你要的窗口切成基本块：leader 是分支/调用目标和
 分支或 ret 后面紧跟的那条，边标 fallthrough / branch / call，

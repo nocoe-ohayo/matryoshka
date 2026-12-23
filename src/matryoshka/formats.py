@@ -1286,6 +1286,22 @@ def _zip_info(zf, p, prefix=""):
                 info["resources_path"] = sub["resources_path"]
         info["dex"] = info["dex"][:_MAX_LISTED]
         info["native"] = info["native"][:_MAX_NATIVE]
+
+    # who signed it. summary only here, `matryoshka signing`
+    # has the full report. zf.fp is the apk itself (a BytesIO
+    # for an inner apk out of an xapk), and the signing parser
+    # seeks around in it; zipfile seeks per entry anyway.
+    if kind in ("apk", "aab") and getattr(zf, "fp", None):
+        try:
+            from .apksig import (analyze_signing_stream,
+                                 signing_summary)
+            fh = zf.fp
+            fh.seek(0, 2)
+            report = analyze_signing_stream(
+                fh, fh.tell(), Path(p).name if p else "app.apk")
+            info["signing"] = signing_summary(report)
+        except Exception as e:
+            info["warnings"].append(f"signing: {e}")
     return info
 
 
