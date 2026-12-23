@@ -257,7 +257,7 @@ jadx 1.5.1 的 fat jar 有 6.2 万 class，会截断：27 个入口、
 122 个可达危险调用、3 个 tainted，约 40 秒。普通 app jar
 一两秒。
 
-dotnet 也吃，rea 列了它，而且老有人塞给我 managed 的
+dotnet 也吃，老有人塞给我 managed 的
 .exe：pe cli header 和 ecma-335 metadata 自己解析（45 张表
 全算行宽，#strings/#us/#blob 堆，coded index），assembly
 身份和引用、类型/方法、pinvoke 导入、custom attribute
@@ -343,20 +343,7 @@ sha256 名字，docker layer 对 rootfs diff_id，对不上
 就是 finding。layer 里文件内容不读，列表干净不等于
 镜像干净，签名也不验。
 
-## 和 rea 比，因为老有人问
-
-rea 是大的那个。它给你的 agent 驱动真反编译器（hopper /
-ghidra / ida），覆盖 native / electron / .net / android /
-固件，mac 和 linux 上跑，要 node。想要可读伪代码和完整
-调查，用它。它擅长那个。
-
-matryoshka 是另一头。零依赖，纯 python，我自己的解析器和
-解码器，有 python 的地方就能跑，后面不用搭任何东西。
-它不是真反编译器，decompile 和 lift 是第一遍的结构化
-伪代码，带 goto/asm 回退。它做的是第一遍：入口 -> 危险 api 路径且数据
-真追了、native 反汇编、pcap 深挖、asar/electron 第一遍，
-几秒钟，让你知道什么
-值得在真反编译器里打开。活儿不一样，不是缩小版 rea。
+## 边界
 
 边界，直说：decompile/lift 是结构化伪代码，不是
 jadx/ghidra 输出。没变量/类型恢复，try-catch 不还原，
