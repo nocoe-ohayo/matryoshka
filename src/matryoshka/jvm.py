@@ -13,9 +13,11 @@ every count/length in a class file is attacker-controlled
 until bounded. malformed classes become warnings, not crashes.
 """
 import io
+import lzma
 import re
 import struct
 import zipfile
+import zlib
 from collections import Counter, defaultdict, deque
 from pathlib import Path
 
@@ -2020,7 +2022,9 @@ def analyze_jar(path, limit=100):
         else:
             out["error"] = "not a jar/war/ear or .class file"
             return _finish(out, collector, limit)
-    except (OSError, zipfile.BadZipFile, RuntimeError) as e:
+    except (OSError, zipfile.BadZipFile, RuntimeError,
+            NotImplementedError, EOFError, zlib.error,
+            lzma.LZMAError) as e:
         out["error"] = str(e)
         return _finish(out, collector, limit)
     out["warnings"].extend(collector.warnings[:50])

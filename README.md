@@ -129,7 +129,7 @@ stuff) is treated as unknown instead of guessing. native code
 obviously not analyzed. packed app will look clean and that
 means nothing.
 
-tests: `python3 -m unittest discover -s tests` — 319 tests,
+tests: `python3 -m unittest discover -s tests` — 320 tests,
 fixtures are dex files built byte by byte in tests/dexbuild.py,
 no mystery sample apk in the repo.
 
@@ -166,6 +166,28 @@ matryoshka go ./app                # go binary: pclntab funcs, buildinfo deps/se
 matryoshka pyc app.pyc             # python bytecode: code tree, names, consts (also .pyz)
 matryoshka oci image.tar           # docker save / oci layout: config, layers, digests checked
 matryoshka signing app.apk         # who signed it: v1/v2/v3, certs, fingerprints
+```
+
+pcap and js on a synthetic capture/bundle i built for this
+readme, so you can see the shape before installing:
+
+```
+$ matryoshka pcap capture.pcap
+capture.pcap: 3 packets, 292 bytes, 2 flows
+protocols: ipv4=3, tcp=2, udp=1, dns=1
+  udp 10.0.0.2:53000 <-> 8.8.8.8:53 dns  pkts=1 bytes=29
+  tcp 10.0.0.2:51000 <-> 93.184.216.34:80 http midstream pkts=2 bytes=113
+http GET example.com/index.html
+http 200 OK
+dns example.com queries=1 score=0
+[low] plaintext-http: unencrypted HTTP on 10.0.0.2:51000 <-> 93.184.216.34:80/tcp
+
+$ matryoshka js bundle.js
+kind: js
+urls: ['https://api.example.com/v1', 'https://cdn.example.com/track', 'wss://socket.example.com/live']
+endpoints: ['${API}/users/${id}', 'https://cdn.example.com/track', '/v1', '/track', '/live']
+secrets: []
+frameworks: []
 ```
 
 aab works as a target for the normal path analysis too

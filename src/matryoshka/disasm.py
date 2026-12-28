@@ -29,9 +29,11 @@ nowhere, and bytes that are really data still decode as insns.
 
 from __future__ import annotations
 
+import lzma
 import os
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 __all__ = [
@@ -2987,7 +2989,8 @@ def _sniff(blob, name, want_arch=None):
 
 
 _ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError,
-               NotImplementedError, EOFError, ValueError, OSError)
+               NotImplementedError, EOFError, ValueError, OSError,
+               zlib.error, lzma.LZMAError)
 
 
 def _zip_read(zf, info, cap=256 << 20):

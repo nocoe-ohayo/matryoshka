@@ -22,9 +22,11 @@ instead of misread.
 from __future__ import annotations
 
 import io
+import lzma
 import re
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 MAX_FILE = 256 * 1024 * 1024
@@ -525,8 +527,9 @@ def _analyze_zipapp(blob, name, limit):
             try:
                 parsed = parse_pyc(zf.read(info),
                                    info.filename, limit=limit)
-            except (PycError, zipfile.BadZipFile,
-                    RuntimeError) as e:
+            except (PycError, zipfile.BadZipFile, RuntimeError,
+                    NotImplementedError, EOFError, zlib.error,
+                    lzma.LZMAError) as e:
                 warnings.append(f"{info.filename}: {e}")
                 continue
             total_code += parsed["counts"]["code_objects"]

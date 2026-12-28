@@ -17,9 +17,11 @@ pretending they don't exist.
 
 from __future__ import annotations
 
+import lzma
 import re
 import struct
 import zipfile
+import zlib
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1034,7 +1036,8 @@ def load_target(path):
         return parse_dexes(data, p.name), exported, warnings
     try:
         zf = zipfile.ZipFile(p)
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError,
+            RuntimeError, NotImplementedError, OSError):
         raise DexError("not an apk, dex, or directory of dex")
     with zf:
         names = zf.namelist()
@@ -1069,8 +1072,11 @@ def load_target(path):
                 continue
             try:
                 dexes.extend(parse_dexes(zf.read(n), n))
+            # zlib/lzma 不在 zipfile 的异常里, deflate 数据烂了
+            # 以前直接 traceback 出去 (mutation fuzz 抓的)
             except (DexError, zipfile.BadZipFile, RuntimeError,
-                    NotImplementedError) as e:
+                    NotImplementedError, EOFError, zlib.error,
+                    lzma.LZMAError) as e:
                 warnings.append(f"{n}: {e}")
         if "AndroidManifest.xml" in names:
             try:
